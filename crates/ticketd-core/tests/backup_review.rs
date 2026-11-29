@@ -143,6 +143,7 @@ fn attachment_preview_backups_inspect_and_restore_with_their_chat_data() {
         let backup = dir.path().join(format!("preview-{version}.sqlite3"));
         std::fs::copy(&source, &backup).unwrap();
         let fixture = Connection::open(&backup).unwrap();
+        old_workspace::remove_github_integration(&fixture);
         old_workspace::remove_workspace_instructions(&fixture).unwrap();
         fixture
             .execute_batch(

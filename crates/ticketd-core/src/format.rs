@@ -29,7 +29,7 @@ use crate::{
 
 /// The workspace format version this application reads and writes. The next
 /// format change bumps this and adds one step to [`LADDER`]; nothing else holds the number.
-pub const FORMAT_VERSION: i64 = 109;
+pub const FORMAT_VERSION: i64 = 110;
 
 /// One change to what a Workspace stores. The second argument is the format version
 /// the run started from, `0` for a new Workspace.
@@ -199,6 +199,7 @@ const LADDER: [(i64, Step); FORMAT_VERSION as usize] = [
         instructions::migrate(tx)?;
         chats::workflow_guide::migrate(tx)
     }),
+    (110, |tx, _| source::migrate_github_integration(tx)),
 ];
 
 /// Takes a Workspace at format version `from` to the current one, or creates it when
