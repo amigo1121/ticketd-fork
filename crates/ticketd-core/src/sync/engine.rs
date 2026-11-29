@@ -23,7 +23,8 @@ use super::{
 use crate::{
     Error, SyncKind, SyncPart, SyncRecord, SyncValue, Workspace,
     sync_files::{
-        MAX_FILE_BYTES, find_record, from_newer_version, resolve_ticket_references, write_source,
+        GUIDE_FIELD, GuideSelection, MAX_FILE_BYTES, find_record, from_newer_version,
+        resolve_ticket_references, workflow_guide_trashed, write_source,
     },
 };
 
@@ -241,6 +242,7 @@ fn remote_kind(kind: SyncKind) -> RemoteKind {
     match kind {
         SyncKind::Project => RemoteKind::Project,
         SyncKind::Document => RemoteKind::Document,
+        SyncKind::WorkspaceInstructions => RemoteKind::WorkspaceInstructions,
         SyncKind::Plan => RemoteKind::Plan,
         SyncKind::Ticket => RemoteKind::Ticket,
         SyncKind::AutomationAgent => RemoteKind::AutomationAgent,
@@ -252,6 +254,7 @@ pub(super) fn dirty_kind(kind: SyncKind) -> RecordKind {
     match kind {
         SyncKind::Project => RecordKind::Project,
         SyncKind::Document => RecordKind::Document,
+        SyncKind::WorkspaceInstructions => RecordKind::WorkspaceInstructions,
         SyncKind::Plan => RecordKind::Plan,
         SyncKind::Ticket => RecordKind::Ticket,
         SyncKind::AutomationAgent => RecordKind::AutomationAgent,
@@ -1203,7 +1206,9 @@ fn with_device(file: &str, device: &str) -> String {
 /// A failure that condemns one file, not the run: the file is skipped with a notice.
 fn is_file_fault(error: &Error) -> bool {
     match error {
-        Error::SyncFile(_) | Error::SyncFileIdentityCollision => true,
+        Error::SyncFile(_) | Error::SyncFileIdentityCollision | Error::FixedInstructionsTitle => {
+            true
+        }
         Error::Database(rusqlite::Error::SqliteFailure(failure, _)) => {
             failure.code == rusqlite::ErrorCode::ConstraintViolation
         }
@@ -1518,7 +1523,7 @@ impl Workspace {
             {
                 stored.base = None;
             }
-            let (merged, conflicts) = match local_view(&workspace.connection, kind, id, &stored)? {
+            let (mut merged, conflicts) = match local_view(&workspace.connection, kind, id, &stored)? {
                 Some(local) => {
                     if legacy_github_id.as_deref().is_some_and(|number| {
                         !legacy_github_site_matches(&local, &remote, number)
@@ -1533,12 +1538,24 @@ impl Workspace {
                     (remote.clone(), Vec::new())
                 }
             };
+            if kind == SyncKind::WorkspaceInstructions
+                && stored.base.is_none()
+                && merged.fields.get(GUIDE_FIELD) == remote.fields.get(GUIDE_FIELD)
+                && let Some(SyncValue::Text(value)) = merged.fields.get(GUIDE_FIELD)
+                && let Some(GuideSelection::Active(guide)) = GuideSelection::parse(value)
+                && workflow_guide_trashed(&workspace.connection, guide)? == Some(true)
+            {
+                // A new desktop can find the Trash before the setting that
+                // clears its old selection. There is no earlier choice here
+                // to establish this as an intentional re-selection.
+                let trashed = SyncValue::Text(format!("trashed {guide}"));
+                merged.fields.insert(GUIDE_FIELD.to_owned(), trashed);
+            }
             // Two desktops can each import the same external issue before they
             // sync, as two tickets. Only one ticket may hold a source identity:
             // the one published from this Workspace keeps it over an import, then
             // the lower GUID, on every desktop, and the other becomes a Duplicate
             // of it without the source.
-            let mut merged = merged;
             let mut demoted = None;
             if let Some(holder) = source_holder(&workspace.connection, &merged, collision)? {
                 let held: String = workspace.connection.query_row(
@@ -1751,8 +1768,15 @@ impl Workspace {
     ) -> Result<usize, Error> {
         // A record that never synced uploads even if it predates change capture.
         for kind in SyncKind::ALL {
+            // There is no portable change to send from a Workspace that has
+            // never chosen a guide and has never seen the setting file.
+            let changed = if kind == SyncKind::WorkspaceInstructions {
+                "AND (active_guide_id IS NOT NULL OR trashed_guide_id IS NOT NULL)"
+            } else {
+                ""
+            };
             let mut statement = self.connection.prepare(&format!(
-                "SELECT id FROM {} WHERE id NOT IN (SELECT id FROM sync_files WHERE kind = ?1) AND id NOT IN (SELECT id FROM sync_dirty WHERE kind = ?1)",
+                "SELECT id FROM {} WHERE id NOT IN (SELECT id FROM sync_files WHERE kind = ?1) AND id NOT IN (SELECT id FROM sync_dirty WHERE kind = ?1) {changed}",
                 kind.table()
             ))?;
             let unsynced = statement
@@ -1762,7 +1786,7 @@ impl Workspace {
                 mark_dirty(&self.connection, dirty_kind(kind), &id)?;
             }
         }
-        let cohort: Vec<_> = self
+        let mut cohort: Vec<_> = self
             .dirty_records()?
             .into_iter()
             .filter_map(|dirty| {
@@ -1772,6 +1796,8 @@ impl Workspace {
                     .map(|kind| (kind, dirty))
             })
             .collect();
+        // Publish changed Documents before any setting that can name them.
+        cohort.sort_by_key(|(_, dirty)| dirty.kind == RecordKind::WorkspaceInstructions);
         let total = cohort.len();
         if total == 0 {
             return Ok(0);
@@ -1984,7 +2010,11 @@ impl Workspace {
             kind,
             id: id.to_owned(),
             reference: text("ref"),
-            title: text("title").or_else(|| text("name")).unwrap_or_default(),
+            title: if kind == SyncKind::WorkspaceInstructions {
+                "Workflow guide".to_owned()
+            } else {
+                text("title").or_else(|| text("name")).unwrap_or_default()
+            },
             detected_at,
             read,
             fields,
