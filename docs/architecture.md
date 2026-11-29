@@ -1442,6 +1442,7 @@ A future server may call the same core workflow interface. Personal sync between
 - [One warm Workspace session per process, WAL inside it](adr/0016-one-warm-workspace-session-per-process-wal-inside-it.md)
 - [Workspace sync through Google Drive](adr/0011-markdown-file-sync-through-google-drive.md)
 - [S3 sync storage, signed in through the AWS CLI](adr/0018-s3-sync-storage-signed-in-through-the-aws-cli.md)
+- [Grouped ticket tag choices use sync fields](adr/0034-grouped-ticket-tag-choices-use-sync-fields.md)
 - [Sync file format](sync-file-format.md)
 
 A caller that needs retries uses the core `write` workflow with a typed write request and optional request ID. The CLI exposes the same workflow as `ticketd write --request-id ID FILE` (use `-` for standard input). For example, `{"operation":"create_ticket","title":"Investigate","project_id":null}` creates a ticket, and `{"operation":"batch","operations":[...]}` applies a batch. Results contain a `kind` and `value` (the delete result has no value). Existing individual commands remain available without retry IDs.
@@ -1798,7 +1799,7 @@ the core: what is captured, how files convert, and how versions merge. The deskt
 schedules runs and shows their state, and holds two things the core does not:
 reading Drive's revisions for History (it supplies the Drive connection when
 asked), and the rule for resolving a conflict by hand, where only Markdown body
-text may be edited and an Automation is taken whole from one desktop
+text may be edited and Automations and the ticket tag layout are taken whole from one desktop
 (`sync_commands.rs`).
 
 | Part                     | Responsibility                                                                                                                                                                                                                                                                               |
@@ -1807,6 +1808,7 @@ text may be edited and an Automation is taken whole from one desktop
 | Change capture           | `sync/capture.rs` marks the owning record of every synced change in the writing transaction, so writes from the CLI and the desktop are captured alike with no caller involvement.                                                                                                           |
 | Markdown converter       | `sync_files.rs` turns a record into its file and back, validates incoming files, and applies a record to the Workspace. It knows nothing about storage.                                                                                                                                      |
 | Merge rules              | `sync/merge.rs` is pure: the three-way field merge against the last-synced copy, set merging, and the choice of which dependency to drop from a loop. The rest are in `sync/engine.rs`: merging a record's sections by GUID, and the later refresh of a tracker's fields winning as a whole. |
+| Ticket tag vocabulary    | `sync/ticket_tags.rs` stores group order and membership as one layout and each tag's appearance separately. It projects ticket selections under the current layout and retries layout changes that overlap saved assignments.                                                                |
 | Remote storage interface | `sync/remote.rs` defines the file operations the engine needs (folders, list, download, conditional write, revisions). Its in-memory fake, `sync/fake_remote.rs`, is built only for tests.                                                                                                   |
 | Google Drive adapter     | `drive/remote.rs` implements that interface under `drive.file`, with authorization renewal, pagination, bounded retries and typed recovery states.                                                                                                                                           |
 | Version history          | `versions.rs` saves the replaced version of a ticket or Document through database triggers, for local edits and incoming sync alike, and removes versions older than 30 days when asked.                                                                                                     |

@@ -80,7 +80,8 @@
 .board-card-top {
   color: var(--muted-foreground);
 }
-.board-card-top .ui-reference {
+.board-card-top .ui-reference,
+.board-card-primary-icon .ui-reference {
   font-size: var(--text-caption);
   line-height: var(--text-caption-line);
 }
@@ -91,9 +92,10 @@
 .board-card-title {
   color: var(--foreground);
   font-size: var(--text-ui);
-  font-weight: 400;
+  font-weight: 600;
   line-height: var(--text-ui-line);
 }
+.board-card-footer,
 .board-card-meta {
   color: var(--muted-foreground);
   font-size: var(--text-caption);
@@ -103,15 +105,12 @@
 .board-card-context {
   white-space: nowrap;
 }
-@media (hover: hover) and (pointer: fine) {
-  .board-card-status {
-    opacity: 0;
-  }
-  .board-card-container:hover .board-card-status,
-  .board-card-container:focus-within .board-card-status,
-  .board-card-status:has([data-state="open"]) {
-    opacity: 1;
-  }
+.board-card-footer {
+  background-color: color-mix(in srgb, var(--card), var(--footer-band) 45%);
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+}
+.board-card-state .harness-mark {
+  flex: none;
 }
 .board-card-failure {
   color: var(--foreground);
@@ -221,7 +220,8 @@
 }
 
 /* A failed save uses the existing metadata line without resizing the card. */
-.board-card-container[data-failed] .board-card-top {
+.board-card-container[data-failed] .board-card-top,
+.board-card-container[data-failed] .board-card-primary-icon {
   visibility: hidden;
 }
 
@@ -230,6 +230,9 @@
     .board-card-top
     > :not(.board-card-pending) {
     opacity: 0;
+  }
+  .board-card-container[aria-busy="true"] .board-card-primary-icon {
+    visibility: hidden;
   }
   .board-card-failure [data-slot="status-label"] > [data-slot="status-dot"],
   .board-card-failure .ui-failure-inline-separator {

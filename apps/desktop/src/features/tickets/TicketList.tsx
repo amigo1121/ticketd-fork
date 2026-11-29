@@ -4,6 +4,7 @@ import {
   memo,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -43,6 +44,11 @@ import {
 import { HiddenContext } from "@/lib/workspace-reads/visibility-context";
 import { StatusIcon } from "./StatusIcon";
 import { RowTags } from "./RowTags";
+import { TicketTagPill } from "./TicketTagPill";
+import {
+  useTicketTagDisplay,
+  type TicketTagDisplay,
+} from "./ticket-tag-display";
 import { HarnessMark } from "@/features/chats/HarnessMark";
 import { useEditingHarness } from "@/features/chats/editing-harness";
 import { progressBrief } from "./progress-brief";
@@ -216,6 +222,29 @@ export function TicketList({
   // Ticket's row that the list dropped follows its read; no other row, and the
   // list otherwise, re-renders for a Ticket's read.
   useTicket(sticky.watching);
+  const { tagsFor, primaryHasIcons } = useTicketTagDisplay(
+    sticky.tickets.length > 0,
+  );
+  const rowTags = useMemo(
+    () =>
+      new Map(
+        sticky.tickets
+          .filter((ticket) => ticket.tags.length)
+          .map((ticket) => {
+            const tags = tagsFor(ticket.tags);
+            const primary = tags[0]?.primary ? tags[0] : undefined;
+            return [
+              ticket.id,
+              {
+                primary,
+                lane: primary?.icon ? tags.slice(1) : tags,
+                icons: tags.filter((tag) => tag.icon),
+              },
+            ];
+          }),
+      ),
+    [sticky.tickets, tagsFor],
+  );
   // Sizes the reference column to the longest reference on screen (#289),
   // counting the rows held after the list dropped them.
   let referenceChars = 0;
@@ -307,6 +336,7 @@ export function TicketList({
       <ul
         className="ticket-rows"
         data-empty={entries.length === 0 || undefined}
+        data-primary-artwork={primaryHasIcons || undefined}
         style={{ "--reference-chars": referenceChars } as CSSProperties}
       >
         <Presence initial={mounted.cascading.size > 0}>
@@ -407,6 +437,19 @@ export function TicketList({
             const { ticket } = entry;
             const index = ordered.indexOf(ticket);
             const arriving = sticky.arrivals.has(ticket.id);
+            const tags = rowTags.get(ticket.id);
+            const primaryTag = tags?.primary;
+            const details = {
+              ticket,
+              scope,
+              hideContext,
+              simple,
+              navigator,
+              trashView,
+              needsReview: needsReview.has(ticket.id),
+              chat: ticketChats.get(ticket.reference),
+              reminder: attention?.reminders.get(ticket.reference),
+            };
             return (
               <Item
                 key={ticket.id}
@@ -417,6 +460,9 @@ export function TicketList({
                   // A row released from its hold travels to its new group.
                   {...rowMotion(arriving ? "travel" : "smooth")}
                   data-arrive="row"
+                  data-primary-tag={
+                    (!!primaryTag && !primaryTag.icon) || undefined
+                  }
                   data-arrival-fill={arriving || undefined}
                   onAnimationEnd={(event) => {
                     if (
@@ -425,6 +471,7 @@ export function TicketList({
                     )
                       sticky.onArrivalEnd(ticket.id);
                   }}
+                  onFocusCapture={() => setFocusedRow(ticket.id)}
                   onPointerEnter={() => sticky.onPointerEnter(ticket.id)}
                   onPointerLeave={sticky.onPointerLeave}
                 >
@@ -478,12 +525,14 @@ export function TicketList({
                     data-rows={simple ? "simple" : "detailed"}
                     data-status={ticket.status}
                     aria-pressed={ticket.reference === selected}
+                    aria-describedby={
+                      navigator ? `ticket-caption-${ticket.id}` : undefined
+                    }
                     tabIndex={ticket.id === tabStop ? 0 : -1}
                     onClick={(event) => {
                       if (event.detail <= 1) onOpen(ticket.reference);
                     }}
                     onFocus={(event) => {
-                      setFocusedRow(ticket.id);
                       event.currentTarget.scrollIntoView?.({
                         block: "nearest",
                       });
@@ -557,18 +606,38 @@ export function TicketList({
                     }
                   >
                     <RowFace
-                      ticket={ticket}
+                      {...details}
                       grouped={Boolean(grouping && !singleStatus)}
-                      scope={scope}
-                      hideContext={hideContext}
-                      simple={simple}
-                      navigator={navigator}
-                      trashView={trashView}
-                      needsReview={needsReview.has(ticket.id)}
-                      chat={ticketChats.get(ticket.reference)}
-                      reminder={attention?.reminders.get(ticket.reference)}
                     />
                   </button>
+                  {navigator && (
+                    <RowDetails
+                      {...details}
+                      primaryTag={primaryTag}
+                      icons={tags?.icons}
+                      keyboard={ticket.id === tabStop}
+                    />
+                  )}
+                  {!navigator && primaryTag?.icon && (
+                    <span className="ticket-list-primary-icon ticket-primary-icon">
+                      <Reference aria-hidden data-tag-reference="" />
+                      <TicketTagPill
+                        tag={primaryTag}
+                        iconSurface="list"
+                        disclosure="focus"
+                        keyboard={ticket.id === tabStop}
+                      />
+                    </span>
+                  )}
+                  {!navigator && !!tags?.lane.length && (
+                    <span className="ticket-row-tags-lane">
+                      <RowTags
+                        tags={tags.lane}
+                        ledger
+                        keyboard={ticket.id === tabStop}
+                      />
+                    </span>
+                  )}
                   {rowAction && (
                     <span className="ticket-row-action">
                       {rowAction(ticket)}
@@ -673,7 +742,11 @@ const RowFace = memo(function RowFace({
           </span>
         </Tooltip>
       )}
-      {!details.navigator && <Reference>{ticket.reference}</Reference>}
+      {details.navigator ? (
+        <span className="sr-only">{ticket.reference}</span>
+      ) : (
+        <Reference>{ticket.reference}</Reference>
+      )}
 
       <span className="ticket-title-lane">
         <Tooltip content={ticket.title} overflowOnly>
@@ -681,7 +754,11 @@ const RowFace = memo(function RowFace({
         </Tooltip>
         <SourcePill ticket={ticket} />
       </span>
-      <RowDetails ticket={ticket} {...details} />
+      {details.navigator ? (
+        <RowTime ticket={ticket} navigator trashView={details.trashView} />
+      ) : (
+        <RowDetails ticket={ticket} {...details} />
+      )}
     </>
   );
 }, sameRowFace);
@@ -707,6 +784,9 @@ function RowDetails({
   hideContext,
   simple,
   navigator,
+  primaryTag,
+  icons,
+  keyboard,
   trashView,
   needsReview,
   chat,
@@ -717,6 +797,9 @@ function RowDetails({
   hideContext: boolean;
   simple: boolean;
   navigator: boolean;
+  primaryTag?: TicketTagDisplay | undefined;
+  icons?: readonly TicketTagDisplay[] | undefined;
+  keyboard?: boolean;
   trashView: boolean;
   needsReview: boolean;
   chat: ChatSummary | undefined;
@@ -757,7 +840,29 @@ function RowDetails({
       {navigator ? (
         <span className="ticket-navigator-caption">
           <Reference>{ticket.reference}</Reference>
-          {(!hideContext || label || update) && <span>·</span>}
+          {primaryTag && !primaryTag.icon && (
+            <TicketTagPill
+              tag={primaryTag}
+              size="navigator"
+              disclosure="focus"
+              keyboard={keyboard ?? false}
+            />
+          )}
+          {!!icons?.length && (
+            <span
+              className="ticket-navigator-icons"
+              style={
+                { "--ticket-navigator-icons": icons.length } as CSSProperties
+              }
+            >
+              <RowTags
+                tags={icons}
+                iconSurface="navigator"
+                keyboard={keyboard ?? false}
+              />
+            </span>
+          )}
+          {!primaryTag && (!hideContext || label || update) && <span>·</span>}
           {label === "Working" && chat ? (
             <HarnessMark harness={chat.harness_id} name={chat.harness_name} />
           ) : (!label || label === "Ready for review") && harness ? (
@@ -766,11 +871,18 @@ function RowDetails({
               name={update?.editing_agent ?? harness}
             />
           ) : null}
-          <span aria-label={label || undefined}>
+          <span
+            className="ticket-navigator-summary"
+            id={`ticket-caption-${ticket.id}`}
+            aria-label={label || undefined}
+          >
             {label ||
               (update
                 ? `${update.editing_agent ?? "You"} · ${progressBrief(update.brief.text)}`
                 : contextLabel)}
+          </span>
+          <span className="ticket-row-time" aria-hidden>
+            {visibleAge(ticket, now, true, trashView)}
           </span>
         </span>
       ) : (
@@ -817,9 +929,6 @@ function RowDetails({
               </Tooltip>
             )}
           </span>
-          <span className="ticket-row-tags-lane">
-            <RowTags tags={ticket.tags} ledger />
-          </span>
           <span className="ticket-row-context" data-kind={context?.kind}>
             {contextLabel && (
               <>
@@ -830,30 +939,9 @@ function RowDetails({
           </span>
         </>
       )}
-      <span className="ticket-row-time">
-        {ticket.updated_at ? (
-          <Tooltip
-            content={`${ticket.trashed ? "Trashed " : ""}${formatDateTime(ticket.updated_at)}`}
-          >
-            <time dateTime={ticket.updated_at}>
-              <span className="sr-only">
-                {ticket.trashed ? "Trashed" : "Updated"}{" "}
-                {ago(ticket.updated_at, now)}
-              </span>
-              {/* The Trash view's title already says it, and in the ledger
-                  "Trashed 9m" overflows the 44px time column (#454). A trashed
-                  row anywhere else (one held after Move to Trash, or in the
-                  navigator, whose time column fits it) still says Trashed. */}
-              <span aria-hidden="true">
-                {ticket.trashed && (navigator || !trashView) ? "Trashed " : ""}
-                {compactAgo(ticket.updated_at, now)}
-              </span>
-            </time>
-          </Tooltip>
-        ) : (
-          <span aria-label="Update time unknown">—</span>
-        )}
-      </span>
+      {!navigator && (
+        <RowTime ticket={ticket} navigator={false} trashView={trashView} />
+      )}
       {!navigator && !simple && (
         <span className="ticket-row-update">
           {update?.editing_agent ? (
@@ -879,5 +967,50 @@ function RowDetails({
         </span>
       )}
     </>
+  );
+}
+
+function visibleAge(
+  ticket: Ticket,
+  now: number,
+  navigator: boolean,
+  trashView: boolean,
+) {
+  if (!ticket.updated_at) return "—";
+  // The Trash ledger has a fixed time column and its title already says Trashed.
+  const prefix = ticket.trashed && (navigator || !trashView) ? "Trashed " : "";
+  return `${prefix}${compactAgo(ticket.updated_at, now)}`;
+}
+
+function RowTime({
+  ticket,
+  navigator,
+  trashView,
+}: {
+  ticket: Ticket;
+  navigator: boolean;
+  trashView: boolean;
+}) {
+  const now = useNow();
+  return (
+    <span className="ticket-row-time">
+      {ticket.updated_at ? (
+        <Tooltip
+          content={`${ticket.trashed ? "Trashed " : ""}${formatDateTime(ticket.updated_at)}`}
+        >
+          <time dateTime={ticket.updated_at}>
+            <span className="sr-only">
+              {ticket.trashed ? "Trashed" : "Updated"}{" "}
+              {ago(ticket.updated_at, now)}
+            </span>
+            <span aria-hidden>
+              {visibleAge(ticket, now, navigator, trashView)}
+            </span>
+          </time>
+        </Tooltip>
+      ) : (
+        <span aria-label="Update time unknown">—</span>
+      )}
+    </span>
   );
 }

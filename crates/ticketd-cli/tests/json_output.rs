@@ -31,6 +31,26 @@ fn json(dir: &Path, args: &[&str]) -> serde_json::Value {
 }
 
 #[test]
+fn cli_inspects_tag_groups_and_replaces_a_group_value_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let group = ticketd_core::Workspace::open(root.join("workspace.sqlite3"))
+        .unwrap()
+        .create_ticket_tag_group("Type", &["bug".into(), "design".into()])
+        .unwrap();
+    let vocabulary = json(root, &["tag-groups"]);
+    assert_eq!(vocabulary["groups"][0]["name"], "Type");
+    assert_eq!(vocabulary["tags"][0]["name"], "bug");
+    assert_eq!(vocabulary["tags"][0]["group_id"], group.id);
+
+    json(root, &["create", "Classify a ticket"]);
+    json(root, &["add-tag", "T-KQ1", "bug"]);
+    let changed = json(root, &["add-tag", "T-KQ1", " DESIGN "]);
+    assert_eq!(changed["tags"], serde_json::json!(["design"]));
+    assert_eq!(json(root, &["show", "T-KQ1"])["tags"], changed["tags"]);
+}
+
+#[test]
 fn plan_context_counts_use_the_same_snake_case_keys_as_plan_show() {
     let dir = tempfile::tempdir().unwrap();
     let plan = json(dir.path(), &["plan", "create", "Launch"]);
@@ -239,4 +259,80 @@ fn a_documents_one_line_summary_is_set_changed_and_cleared_and_shown_in_json() {
     let cleared = json(path, &["document", "change", id, "--summary", ""]);
     assert!(cleared["summary"].is_null());
     assert!(json(path, &["document", "show", id])["summary"].is_null());
+}
+
+#[test]
+fn cli_filters_named_group_choices_and_empty_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut workspace = ticketd_core::Workspace::open(root.join("workspace.sqlite3")).unwrap();
+    workspace
+        .create_ticket_tag_group("Type", &["bug".into(), "design".into()])
+        .unwrap();
+    workspace
+        .create_ticket_tag_group("Product Area", &["desktop".into(), "cli".into()])
+        .unwrap();
+
+    for (title, tags) in [
+        ("Review bug", &["bug", "desktop", "ui", "qa"][..]),
+        ("Review design", &["design", "desktop", "ui", "qa"][..]),
+        ("Review later", &["desktop", "ui", "qa"][..]),
+        ("Review CLI", &["bug", "cli", "ui", "qa"][..]),
+        ("Review UI only", &["bug", "desktop", "ui"][..]),
+    ] {
+        let ticket = workspace.create_ticket(title).unwrap();
+        for tag in tags {
+            workspace.add_tag(&ticket.reference, tag).unwrap();
+        }
+    }
+    let list_titles = |args: &[&str]| {
+        json(root, args)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|result| result["title"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        list_titles(&[
+            "search",
+            "review",
+            "--tag-group",
+            "type",
+            " BUG ",
+            "--tag-group",
+            "Type",
+            "design",
+            "--tag-group",
+            "Product Area",
+            "desktop",
+            "--tag",
+            "ui",
+            "--tag",
+            "qa",
+        ]),
+        ["Review design", "Review bug"]
+    );
+    assert_eq!(
+        list_titles(&[
+            "list",
+            "--no-tag-in-group",
+            "Type",
+            "--tag-group",
+            "Type",
+            "design",
+            "--tag-group",
+            "Product Area",
+            "desktop",
+        ]),
+        ["Review later", "Review design"]
+    );
+    assert_eq!(
+        list_titles(&["list", "--no-tag-in-group", "Type", "--tag", "desktop"]),
+        ["Review later"]
+    );
+    assert_eq!(
+        list_titles(&["list", "--tag", "bug", "--tag", "desktop"]),
+        ["Review UI only", "Review bug"]
+    );
 }

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tauri_plugin_opener::OpenerExt;
 use ticketd_core::{
     DocumentPatch, Error, RecordKind, Status, SyncKind, SyncPartKind, SyncRecord, SyncValue,
-    TicketPatch, Version, Workspace, WriteRequest,
+    TicketPatch, TicketTagIcon, Version, Workspace, WriteRequest,
     drive::{
         DesktopOAuthClient, DriveError, DriveErrorKind, DriveRemote, GoogleTransport,
         PickerSession, PlatformCredentialStore,
@@ -243,6 +243,19 @@ fn display(workspace: &Workspace, value: Option<&SyncValue>) -> String {
     }
 }
 
+fn tag_icon_display(value: &SyncValue) -> (String, Option<String>) {
+    if let SyncValue::Text(text) = value
+        && let Ok(icon) = serde_json::from_str::<TicketTagIcon>(text)
+        && icon.validate().is_ok()
+    {
+        return match icon {
+            TicketTagIcon::Builtin { glyph } => (format!("{glyph:?}"), None),
+            TicketTagIcon::Image { png } => ("Uploaded image".into(), Some(png)),
+        };
+    }
+    ("Icon".into(), None)
+}
+
 fn display_guide(workspace: &Workspace, value: Option<&SyncValue>) -> String {
     let Some(SyncValue::Text(value)) = value else {
         return "No guide".into();
@@ -273,6 +286,8 @@ pub struct ConflictSummary {
     reference: Option<String>,
     title: String,
     fields: Vec<String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    field_labels: std::collections::BTreeMap<String, String>,
     detected_at: String,
     read: bool,
 }
@@ -291,11 +306,17 @@ pub struct Section {
 pub struct ConflictField {
     /// The key the choice is sent back under.
     field: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
     /// Set when the field is inside a section, whose key alone names nothing.
     section: Option<Section>,
     local: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_image_png: Option<String>,
     local_changed_at: Option<String>,
     remote: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote_image_png: Option<String>,
     remote_changed_at: Option<String>,
     remote_device: String,
     /// Names the other value shown; sent back with the choice made on it.
@@ -329,6 +350,31 @@ fn section(record: &SyncRecord, field: &str) -> Option<Section> {
     })
 }
 
+fn tag_group_labels(
+    workspace: &Workspace,
+    fields: &[ticketd_core::sync::SyncConflictField],
+) -> Result<std::collections::BTreeMap<String, String>, Error> {
+    if !fields
+        .iter()
+        .any(|field| field.ticket_tag_group_id().is_some())
+    {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let vocabulary = workspace.ticket_tag_vocabulary()?;
+    Ok(fields
+        .iter()
+        .filter_map(|field| {
+            let group_id = field.ticket_tag_group_id()?;
+            let name = vocabulary
+                .groups
+                .iter()
+                .find(|group| group.id == group_id)
+                .map_or("Tag group", |group| group.name.as_str());
+            Some((field.field.clone(), name.to_owned()))
+        })
+        .collect())
+}
+
 fn conflicts(workspace: &Workspace) -> Result<Vec<ConflictSummary>, Error> {
     workspace
         .sync_conflicts()?
@@ -337,6 +383,7 @@ fn conflicts(workspace: &Workspace) -> Result<Vec<ConflictSummary>, Error> {
             let record = workspace.export_sync_record(conflict.kind, &conflict.id)?;
             // The list names what changed: a section is named by its kind, once.
             let mut fields: Vec<String> = Vec::new();
+            let field_labels = tag_group_labels(workspace, &conflict.fields)?;
             for field in conflict.fields {
                 let name = match section(&record, &field.field).map(|section| section.kind) {
                     Some(SyncPartKind::Activity) => "activity".to_owned(),
@@ -353,6 +400,7 @@ fn conflicts(workspace: &Workspace) -> Result<Vec<ConflictSummary>, Error> {
                 reference: conflict.reference,
                 title: conflict.title,
                 fields,
+                field_labels,
                 detected_at: conflict.detected_at,
                 read: conflict.read,
             })
@@ -376,13 +424,7 @@ fn conflict(
         fields,
     } = workspace.sync_conflict(kind, id)?;
     let record = workspace.export_sync_record(kind, &id)?;
-    let label = |value: Option<&SyncValue>| {
-        if kind == SyncKind::WorkspaceInstructions {
-            display_guide(workspace, value)
-        } else {
-            display(workspace, value)
-        }
-    };
+    let labels = tag_group_labels(workspace, &fields)?;
     Ok(Conflict {
         kind,
         id,
@@ -393,17 +435,42 @@ fn conflict(
         local_device: bound.map_or_else(|| "This desktop".into(), |bound| bound.device.clone()),
         fields: fields
             .into_iter()
-            .map(|field| ConflictField {
-                section: section(&record, &field.field),
-                local: label(field.local.as_ref()),
-                remote: label(field.remote.as_ref()),
-                local_changed_at: field.local_changed_at,
-                remote_changed_at: field.remote_changed_at,
-                remote_device: field
-                    .remote_device
-                    .unwrap_or_else(|| "Another desktop".into()),
-                detected_at: field.detected_at,
-                field: field.field,
+            .map(|field| {
+                let label = labels.get(&field.field);
+                let display = |value: Option<&SyncValue>| {
+                    if let Some(value) = value
+                        && kind == SyncKind::TicketTagAppearance
+                        && field.field == "icon"
+                    {
+                        return tag_icon_display(value);
+                    }
+                    let text = match (label, value) {
+                        (Some(group), None) => format!("No {}", group.to_lowercase()),
+                        (Some(_), Some(SyncValue::Text(tag))) => tag.clone(),
+                        _ if kind == SyncKind::WorkspaceInstructions => {
+                            display_guide(workspace, value)
+                        }
+                        _ => display(workspace, value),
+                    };
+                    (text, None)
+                };
+                let (local, local_image_png) = display(field.local.as_ref());
+                let (remote, remote_image_png) = display(field.remote.as_ref());
+                ConflictField {
+                    section: section(&record, &field.field),
+                    local,
+                    local_image_png,
+                    remote,
+                    remote_image_png,
+                    local_changed_at: field.local_changed_at,
+                    remote_changed_at: field.remote_changed_at,
+                    remote_device: field
+                        .remote_device
+                        .unwrap_or_else(|| "Another desktop".into()),
+                    detected_at: field.detected_at,
+                    label: label.cloned(),
+                    field: field.field,
+                }
             })
             .collect(),
     })
@@ -447,7 +514,7 @@ fn resolve(
                 // Only Markdown text is edited by hand; other fields have set values.
                 // An Automation's body is its steps: taken whole from one desktop.
                 (Choice::Edited, Some(value))
-                    if kind != SyncKind::Automation
+                    if !matches!(kind, SyncKind::Automation | SyncKind::TicketTagLayout)
                         && (resolution.field == "body" || resolution.field.ends_with(":body")) =>
                 {
                     SyncChoice::Edited(value)
@@ -1585,6 +1652,75 @@ mod tests {
         // Nothing records when a project was last changed here.
         assert_eq!(project.local_changed_at, None);
         assert!(project.remote_changed_at.is_some());
+    }
+
+    #[test]
+    fn a_grouped_tag_named_with_a_project_id_keeps_its_name_in_review() {
+        let mut desks = desks();
+        let folder = desks._directory.path().join("web");
+        std::fs::create_dir(&folder).unwrap();
+        let project = desks
+            .there
+            .create_project("Web", folder.to_str().unwrap())
+            .unwrap();
+        let group = desks
+            .there
+            .create_ticket_tag_group("Type", &["bug".into(), project.id.clone()])
+            .unwrap();
+        let ticket = desks.there.create_ticket("Fix login").unwrap();
+        desks.there.add_tag(&ticket.reference, "bug").unwrap();
+        desks.sync_there();
+        desks.sync_here();
+
+        desks.here.remove_tag(&ticket.reference, "bug").unwrap();
+        desks.there.add_tag(&ticket.reference, &project.id).unwrap();
+        desks.sync_there();
+        desks.sync_here();
+
+        let shown = conflict(&desks.here, SyncKind::Ticket, &ticket.id, None).unwrap();
+        assert_eq!(shown.fields.len(), 1);
+        let choice = &shown.fields[0];
+        assert_eq!(choice.field, format!("tag_group_{}", group.id));
+        assert_eq!(choice.label.as_deref(), Some("Type"));
+        assert_eq!(choice.local, "No type");
+        assert_eq!(choice.remote, project.id);
+    }
+
+    #[test]
+    fn uploaded_tag_images_are_returned_in_both_sync_review_choices() {
+        let mut desks = desks();
+        desks
+            .there
+            .create_ticket_tag_group("Type", &["bug".into()])
+            .unwrap();
+        let id = desks.there.ticket_tag_vocabulary().unwrap().tags[0]
+            .id
+            .clone();
+        desks.sync_there();
+        desks.sync_here();
+
+        let local = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGOQ7DnxH4QBEucE2SaWMZYAAAAASUVORK5CYII=";
+        let remote = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGN4Fq/xH4QBFcEE2aSWVnsAAAAASUVORK5CYII=";
+        for (desk, png) in [(&mut desks.here, local), (&mut desks.there, remote)] {
+            desk.update_ticket_tag_icon(&id, Some(&TicketTagIcon::Image { png: png.into() }))
+                .unwrap();
+        }
+        desks.sync_there();
+        desks.sync_here();
+
+        let shown = conflict(
+            &desks.here,
+            SyncKind::TicketTagAppearance,
+            &id,
+            Some(&desks.bound),
+        )
+        .unwrap();
+        let icon = &shown.fields[0];
+        assert_eq!(icon.field, "icon");
+        assert_eq!(icon.local, "Uploaded image");
+        assert_eq!(icon.remote, "Uploaded image");
+        assert_eq!(icon.local_image_png.as_deref(), Some(local));
+        assert_eq!(icon.remote_image_png.as_deref(), Some(remote));
     }
 
     /// A choice made without having seen the field in review.

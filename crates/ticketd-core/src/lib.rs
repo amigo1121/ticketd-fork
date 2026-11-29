@@ -83,7 +83,7 @@ pub use relationships::RelationshipKind;
 mod search;
 pub use search::{
     ActiveTicket, Availability, PrerequisiteCounts, SourcePill, TicketFilter, TicketOrder,
-    TicketRow,
+    TicketRow, TicketTagGroupFilter,
 };
 mod sync_files;
 pub use sync_files::{MissingTarget, SyncKind, SyncPart, SyncPartKind, SyncRecord, SyncValue};
@@ -93,6 +93,20 @@ mod session;
 pub use session::{WorkspaceGuard, WorkspaceSession};
 mod tags;
 mod ticket_documents;
+mod ticket_tag_group_organizing;
+pub use ticket_tag_group_organizing::RemovedTicketTagGroup;
+mod ticket_tag_groups;
+pub use ticket_tag_groups::{
+    TicketTag, TicketTagColor, TicketTagGroup, TicketTagGroupSelection, TicketTagLook,
+    TicketTagVocabulary,
+};
+mod ticket_tag_icons;
+pub use ticket_tag_icons::{TicketTagGlyph, TicketTagIcon};
+mod ticket_tag_moves;
+pub use ticket_tag_moves::{
+    AppliedTicketTagMove, TicketTagMove, TicketTagMoveCandidate, TicketTagMoveChoice,
+    TicketTagMoveConflict, TicketTagMoveDestination, TicketTagMovePreview, TicketTagMoveTag,
+};
 mod write_scope;
 pub use plans::{
     Plan, PlanContext, PlanContextDependency, PlanContextDocument, PlanContextHeader,
@@ -447,6 +461,40 @@ pub enum Error {
         "a tag must be at most {max} characters and contain no commas, tabs or line breaks; shorten it or split it into separate tags"
     )]
     InvalidTag { max: usize },
+    #[error("a tag group needs a name on one line, up to {max} characters")]
+    InvalidTicketTagGroupName { max: usize },
+    #[error("a tag group named '{0}' already exists; choose another name")]
+    TicketTagGroupNameTaken(String),
+    #[error("'{0}' is already a workspace tag; use a new name")]
+    TicketTagNameTaken(String),
+    #[error("this tag group no longer exists; reload the workspace tags")]
+    TicketTagGroupNotFound,
+    #[error("this tag no longer exists; reload the workspace tags")]
+    TicketTagNotFound,
+    #[error("a tag description must be one line, up to {max} characters")]
+    InvalidTicketTagDescription { max: usize },
+    #[error("the tag image must be a valid static PNG thumbnail up to 96 pixels per side")]
+    InvalidTicketTagImage,
+    #[error("the name of this group changed to '{0}'; review it before renaming")]
+    TicketTagGroupRenamed(String),
+    #[error("the tag group order changed; review the current order before moving a group")]
+    TicketTagGroupOrderChanged,
+    #[error("{0}")]
+    TicketTagGroupRestoreConflict(String),
+    #[error("this tag is no longer in the group; reload the workspace tags")]
+    TicketTagNotInGroup,
+    #[error("the tag group choice on '{0}' changed; reload the ticket before editing again")]
+    TicketTagGroupValueChanged(String),
+    #[error("tag assignments changed while you reviewed the move")]
+    TicketTagMoveReviewChanged,
+    #[error("the tag membership changed; reopen Workspace Tags and choose the tag again")]
+    TicketTagMoveMembershipChanged,
+    #[error("choose one of the competing values for each ticket before moving the tags")]
+    InvalidTicketTagMoveChoices,
+    #[error("choose one or more distinct tags outside the destination")]
+    InvalidTicketTagMove,
+    #[error("the move can no longer be reversed: {0}")]
+    TicketTagMoveUndoChanged(String),
     #[error("ticket '{0}' is in trash; restore it before editing")]
     Trashed(String),
     #[error("document '{0}' is in trash; restore it with `ticketd document restore {0}` first")]
@@ -852,7 +900,7 @@ impl Workspace {
         agent: Option<&str>,
     ) -> Result<Ticket, Error> {
         write_scope::run(&self.connection, |scope| {
-            // Putting a ticket in Trash and restoring it are the writes a ticket in Trash allows.
+            // Trash and Restore change the ticket state even when it is already in Trash.
             let id = scope.even_if_trashed(reference)?;
             let old: bool =
                 scope.query_row("SELECT trashed FROM tickets WHERE id = ?1", [&id], |row| {

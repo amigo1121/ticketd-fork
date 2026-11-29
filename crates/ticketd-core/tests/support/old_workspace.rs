@@ -8,6 +8,31 @@ use std::path::Path;
 
 use rusqlite::{Connection, params};
 
+/// Strip tag group schema from a populated fixture representing a format before 112.
+pub fn remove_ticket_tag_group_schema(fixture: &Connection) -> rusqlite::Result<()> {
+    fixture.execute_batch(
+        "ALTER TABLE sync_files DROP COLUMN displaced_tag_assignments;
+         DROP TRIGGER IF EXISTS ticket_tag_sync_format_insert;
+         DROP TRIGGER IF EXISTS ticket_tag_sync_known_group;
+         DROP TRIGGER IF EXISTS ticket_tag_sync_known_membership;
+         DROP TABLE IF EXISTS ticket_tag_sync_format;
+         DROP TABLE IF EXISTS ticket_tag_sync_known_groups;
+         DROP TABLE IF EXISTS ticket_tag_sync_known_memberships;
+         DROP TABLE IF EXISTS ticket_tag_group_removals;
+         DROP INDEX IF EXISTS ticket_tag_move_undo_receipts;
+         DROP TRIGGER IF EXISTS ticket_tag_move_guard_membership;
+         DROP TRIGGER IF EXISTS ticket_tag_move_guard_sync;
+         DROP TRIGGER IF EXISTS ticket_tag_move_guard_insert;
+         DROP TRIGGER IF EXISTS ticket_tag_move_guard_delete;
+         DROP TABLE IF EXISTS ticket_tag_move_guards;
+         DROP TRIGGER ticket_tag_one_value;
+         DROP INDEX ticket_tags_by_name;
+         DROP TABLE ticket_tag_appearance;
+         DROP TABLE ticket_tag_definitions;
+         DROP TABLE ticket_tag_groups;",
+    )
+}
+
 /// A new Workspace file at `version` (47 or later, when Attachments exist) holding one
 /// local snapshot named `name`, with its bytes in the managed attachment storage beside
 /// the file. Returns the Attachment's id.
@@ -42,6 +67,11 @@ pub fn add_ticket(path: &Path, id: &str, title: &str) {
             params![id, title],
         )
         .unwrap();
+}
+
+/// Remove the custom title flag when reconstructing a fixture from before format 111.
+pub fn remove_chat_custom_title(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute_batch("ALTER TABLE chats DROP COLUMN title_is_custom;")
 }
 
 /// Removes the format-110 tables when a test needs to reconstruct an older

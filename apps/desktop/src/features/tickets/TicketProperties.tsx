@@ -12,7 +12,6 @@ import {
 import { LatestUpdate } from "./LatestUpdate";
 import {
   useContext,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -31,7 +30,6 @@ import { FailureCaption } from "@/components/ui/failure-alert";
 import { RecordLink } from "@/components/ui/record-link";
 import {
   describeFailure,
-  failureText,
   type FailureDescription,
 } from "@/lib/api/describe-failure";
 import { editingBlockedReason, useWorkspaceState } from "@/lib/workspace-state";
@@ -59,7 +57,8 @@ import { client, type Project, type Ticket } from "@/lib/api/client";
 import type { Plan } from "@/lib/api/plans";
 import { useSourcesConfigured } from "./use-publication-preview";
 import "./properties.css";
-import { Badge } from "@/components/ui/badge";
+import { TicketTagPill } from "./TicketTagPill";
+import { useTicketTagDisplay } from "./ticket-tag-display";
 import { m } from "motion/react";
 import { CrossfadeText, Presence } from "@/components/ui/motion";
 import {
@@ -86,6 +85,8 @@ const PILL_GAP = 4;
  * The row keeps the width it had until the last leaving pill is gone.
  */
 function TagPills({ tags }: { tags: string[] }) {
+  const { tagsFor: display } = useTicketTagDisplay(tags.length > 0);
+  const listed = display(tags);
   const root = useRef<HTMLSpanElement>(null);
   const before = useRef(tags);
   const [kept, setKept] = useState<number | null>(null);
@@ -103,11 +104,11 @@ function TagPills({ tags }: { tags: string[] }) {
       style={kept === null ? undefined : { minWidth: kept }}
     >
       <Presence initial={false} onExitComplete={() => setKept(null)}>
-        {tags.map((tag) => {
+        {listed.map((tag) => {
           const smooth = spring("smooth");
           return (
             <m.span
-              key={tag}
+              key={tag.name}
               initial={{
                 opacity: 0,
                 scale: 0.94,
@@ -143,7 +144,7 @@ function TagPills({ tags }: { tags: string[] }) {
                 },
               }}
             >
-              <Badge>{tag}</Badge>
+              <TicketTagPill tag={tag} size="property" />
             </m.span>
           );
         })}
@@ -331,32 +332,6 @@ export function TicketProperties({
   // workspace band says why once for the window.
   const blocked = editingBlockedReason(useWorkspaceState()) !== null;
   const sourcesConfigured = useSourcesConfigured();
-  const [vocabulary, setVocabulary] = useState<string[]>([]);
-  const [vocabularyError, setVocabularyError] = useState("");
-  const [tagQuery, setTagQuery] = useState("");
-  useEffect(() => {
-    let active = true;
-    const timer = window.setTimeout(() => {
-      void client
-        .searchTags(tagQuery)
-        .then((tags) => {
-          if (active) {
-            setVocabulary(tags);
-            setVocabularyError("");
-          }
-        })
-        .catch((reason: unknown) => {
-          if (active)
-            setVocabularyError(
-              `${failureText(reason, "load tag suggestions")} You can still enter a tag.`,
-            );
-        });
-    }, 150);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [tagQuery]);
   async function save(
     key: string,
     action: () => Promise<Ticket | undefined>,
@@ -695,34 +670,23 @@ export function TicketProperties({
   const pills = <TagPills tags={ticket.tags} />;
   const tagsRow = property(
     "Tags",
-    <PropertyPicker
-      readOnly={readOnly}
-      // The pills are the value: no icon, so they start on the label's edge.
-      display={pills}
-      label="Tags"
-      things="tags"
-      value={ticket.tags.length ? ticket.tags.join(", ") : "No tags"}
-      empty={ticket.tags.length === 0}
-      disabled={disabled}
-      trailing={saving("Tags")}
-      multiple
-      selected={ticket.tags}
-      onSearch={setTagQuery}
-      {...(vocabularyError && {
-        notice: <span className="rail-note">{vocabularyError}</span>,
-      })}
-      choices={[...new Set([...vocabulary, ...ticket.tags])].map((tag) => ({
-        value: tag,
-        label: tag,
-      }))}
-      onChoose={(tag) =>
-        void save("Tags", () =>
-          client.changeTag(
-            ticket.tags.includes(tag) ? "remove_tag" : "add_tag",
-            ticket.reference,
-            tag,
-          ),
-        )
+    <TicketCommandPicker
+      ticket={ticket}
+      projects={projects}
+      plans={plans}
+      refresh={async (returned) => (returned ? onSaved(returned) : refresh())}
+      scope="Tags"
+      trigger={
+        <RailRow
+          disabled={disabled}
+          readOnly={readOnly}
+          muted={!ticket.tags.length}
+          aria-label={`Tags: ${ticket.tags.join(", ") || "No tags"}`}
+          aria-keyshortcuts={ariaKeyShortcuts("ticket-tags")}
+          title={`Edit tags (${shortcutLabel("ticket-tags")})`}
+        >
+          {pills}
+        </RailRow>
       }
     />,
   );
@@ -832,25 +796,7 @@ export function TicketProperties({
                   </RailRow>
                 }
               />
-              <TicketCommandPicker
-                ticket={ticket}
-                projects={projects}
-                plans={plans}
-                refresh={refresh}
-                scope="Tags"
-                trigger={
-                  <RailRow
-                    disabled={disabled}
-                    muted={!ticket.tags.length}
-                    aria-label={`Tags: ${ticket.tags.join(", ") || "No tags"}`}
-
-                    aria-keyshortcuts={ariaKeyShortcuts("ticket-tags")}
-                    title={`Edit tags (${shortcutLabel("ticket-tags")})`}
-                  >
-                    {pills}
-                  </RailRow>
-                }
-              />
+              {tagsRow}
             </>
           ) : (
             <>

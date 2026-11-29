@@ -13,6 +13,7 @@ import {
   RefreshCw,
   ScrollText,
   Search,
+  Tag,
   Terminal,
   Workflow,
   type LucideIcon,
@@ -74,6 +75,13 @@ export const SETTINGS_SECTIONS = [
     group: "Workspace",
     icon: Archive,
     job: "Where this Workspace lives, copies you can go back to, and how to take it with you.",
+  },
+  {
+    id: "tags",
+    label: "Tags",
+    group: "Workspace",
+    icon: Tag,
+    job: "Choose how tags appear on tickets in this workspace.",
   },
   {
     id: "command-line",

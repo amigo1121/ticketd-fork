@@ -19,6 +19,8 @@ const pendingItemSchema = z.object({
     "project",
     "automation_agent",
     "automation",
+    "ticket_tag_layout",
+    "ticket_tag_appearance",
     "attachment",
   ]),
   /** The record's or Attachment's GUID. */
@@ -42,6 +44,8 @@ const reviewItemSchema = z.object({
     "project",
     "automation_agent",
     "automation",
+    "ticket_tag_layout",
+    "ticket_tag_appearance",
   ]),
   id: z.string(),
   reference: z.string().nullable(),

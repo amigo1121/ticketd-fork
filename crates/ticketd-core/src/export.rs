@@ -72,6 +72,12 @@ const EXPORTED: &[(&str, &str)] = &[
         "id, person, ticket_id, kind, from_value, to_value, timestamp, read, editing_agent",
     ),
     ("tags", "name"),
+    ("ticket_tag_groups", "position, id, name, name_key, look"),
+    (
+        "ticket_tag_definitions",
+        "tag_name, id, group_id, color, description, icon",
+    ),
+    ("ticket_tag_appearance", "singleton, other_look"),
     ("ticket_tags", "ticket_id, tag_name"),
     (
         "duplicate_tickets",
@@ -287,6 +293,14 @@ const OMITTED_TABLES: &[(&str, &str)] = &[
         "bookkeeping that makes a retried write return its first result",
     ),
     (
+        "ticket_tag_group_removals",
+        "device-local receipts for undoing a tag group removal",
+    ),
+    (
+        "ticket_tag_move_guards",
+        "device-local records of tag moves that are still eligible for Undo",
+    ),
+    (
         "source_connections",
         "device-local settings and credential references",
     ),
@@ -327,6 +341,18 @@ const OMITTED_TABLES: &[(&str, &str)] = &[
     ("sync_conflicts", "device-local Workspace sync state"),
     ("sync_dirty", "device-local Workspace sync state"),
     ("sync_files", "device-local Workspace sync state"),
+    (
+        "ticket_tag_sync_format",
+        "device-local Workspace sync format markers",
+    ),
+    (
+        "ticket_tag_sync_known_groups",
+        "device-local history of the group identities used by Workspace sync",
+    ),
+    (
+        "ticket_tag_sync_known_memberships",
+        "device-local history of the tag memberships used by Workspace sync",
+    ),
     ("sync_notices", "device-local Workspace sync state"),
     ("sync_state", "device-local Workspace sync state"),
     ("ticket_graph_fts", "a search index derived from tickets"),

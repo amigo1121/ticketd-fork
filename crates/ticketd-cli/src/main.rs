@@ -1,11 +1,11 @@
-use std::{ffi::OsString, path::PathBuf};
+use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::io::{Read, Write};
 use ticketd_core::{
     ActivityPatch, Availability, BatchOperation, ContextOptions, DocumentPatch, EvidenceInput,
     EvidenceKind, InstructionTopic, ProjectRemoteChange, Status, TicketFilter, TicketPatch,
-    Workspace, WriteRequest, WriteResult,
+    TicketTagGroupFilter, Workspace, WriteRequest, WriteResult,
 };
 
 mod instructions;
@@ -564,7 +564,9 @@ enum Command {
         #[command(subcommand)]
         command: ActivityCommand,
     },
-    /// Add a tag (trimmed and lowercased; duplicates are ignored)
+    /// List workspace tag groups and their tags
+    TagGroups,
+    /// Add a tag, replacing the previous value from its group if any
     AddTag {
         reference: String,
         tag: String,
@@ -1025,6 +1027,12 @@ struct FindArgs {
     /// Require every supplied tag (AND); repeat --tag for multiple tags
     #[arg(long)]
     tag: Vec<String>,
+    /// Match a tag in a group by name; repeat for more choices or groups
+    #[arg(long, num_args = 2, value_names = ["GROUP", "TAG"], allow_hyphen_values = true)]
+    tag_group: Vec<String>,
+    /// Include tickets with no value in the named group; repeat for more groups
+    #[arg(long, value_name = "GROUP")]
+    no_tag_in_group: Vec<String>,
     #[arg(long, value_enum)]
     availability: Option<AvailabilityArg>,
     /// Include the named parent ticket and its subtickets
@@ -1040,7 +1048,67 @@ struct FindArgs {
     offset: u32,
 }
 impl FindArgs {
-    fn filter(self, query: String) -> Result<TicketFilter, Box<dyn std::error::Error>> {
+    fn tag_group_filters(
+        &self,
+        workspace: &Workspace,
+    ) -> Result<Vec<TicketTagGroupFilter>, Box<dyn std::error::Error>> {
+        if self.tag_group.is_empty() && self.no_tag_in_group.is_empty() {
+            return Ok(Vec::new());
+        }
+        let vocabulary = workspace.ticket_tag_vocabulary()?;
+        let choices = self
+            .tag_group
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[group, tag]| (group.as_str(), Some(tag.as_str())))
+            .chain(
+                self.no_tag_in_group
+                    .iter()
+                    .map(|name| (name.as_str(), None)),
+            );
+        let mut filters = BTreeMap::new();
+        for (group_name, tag_name) in choices {
+            let key = group_name.trim().to_lowercase();
+            let group = vocabulary
+                .groups
+                .iter()
+                .find(|group| group.name.to_lowercase() == key)
+                .ok_or_else(|| {
+                    format!("unknown tag group '{group_name}'; see ticketd tag-groups")
+                })?;
+            let filter = filters
+                .entry(&group.id)
+                .or_insert_with(|| TicketTagGroupFilter {
+                    group_id: group.id.clone(),
+                    tag_ids: Vec::new(),
+                    include_empty: false,
+                });
+            if let Some(name) = tag_name {
+                let key = name.trim().to_lowercase();
+                let tag = vocabulary
+                    .tags
+                    .iter()
+                    .find(|tag| tag.name == key && tag.group_id.as_ref() == Some(&group.id))
+                    .ok_or_else(|| {
+                        format!(
+                            "'{name}' is not a tag in '{}'; see ticketd tag-groups",
+                            group.name
+                        )
+                    })?;
+                filter.tag_ids.push(tag.id.clone());
+            } else {
+                filter.include_empty = true;
+            }
+        }
+        Ok(filters.into_values().collect())
+    }
+
+    fn filter(
+        self,
+        workspace: &Workspace,
+        query: String,
+    ) -> Result<TicketFilter, Box<dyn std::error::Error>> {
         // A source that does not exist would silently list nothing: say so instead.
         if let Some(source) = self.source.as_deref().filter(|source| *source != "local") {
             let known: Vec<String> = ExtensionRegistry::device()?
@@ -1057,6 +1125,7 @@ impl FindArgs {
                 .into());
             }
         }
+        let tag_groups = self.tag_group_filters(workspace)?;
         Ok(TicketFilter {
             query,
             project: self.project,
@@ -1064,6 +1133,7 @@ impl FindArgs {
             plan: self.plan,
             status: self.status,
             tags: self.tag,
+            tag_groups,
             availability: self.availability.map(|a| match a {
                 AvailabilityArg::Ready => Availability::Ready,
                 AvailabilityArg::Blocked => Availability::Blocked,
@@ -2275,6 +2345,7 @@ fn run(output: &mut impl Write, origin: &Origin) -> Result<(), Box<dyn std::erro
         Command::History { reference } => {
             serde_json::to_string(&workspace.ticket_history(&reference)?)?
         }
+        Command::TagGroups => serde_json::to_string(&workspace.ticket_tag_vocabulary()?)?,
         Command::AddTag {
             reference,
             tag,
@@ -2414,7 +2485,7 @@ fn run(output: &mut impl Write, origin: &Origin) -> Result<(), Box<dyn std::erro
             filters,
             latest_update,
         } => {
-            let filter = filters.filter(String::new())?;
+            let filter = filters.filter(&workspace, String::new())?;
             if latest_update {
                 update_rows(&workspace.find_tickets_with_updates(&filter)?)?
             } else {
@@ -2426,7 +2497,7 @@ fn run(output: &mut impl Write, origin: &Origin) -> Result<(), Box<dyn std::erro
             filters,
             latest_update,
         } => {
-            let filter = filters.filter(query)?;
+            let filter = filters.filter(&workspace, query)?;
             if latest_update {
                 update_rows(&workspace.find_tickets_with_updates(&filter)?)?
             } else {

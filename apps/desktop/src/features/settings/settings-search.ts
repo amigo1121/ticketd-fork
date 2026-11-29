@@ -3,6 +3,7 @@ import { BUY_ME_A_COFFEE_URL } from "@/lib/support-links";
 import {
   SETTINGS_SECTIONS,
   navSectionOf,
+  sectionMeta,
   type SettingsPageId,
   type SettingsSectionId,
 } from "@/features/settings/settings-sections";
@@ -75,6 +76,12 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = [
     keywords:
       "workspace file path folder sqlite database finder show copy format version size tickets documents plans count where",
     section: "backups-export",
+  },
+  {
+    title: "Tags",
+    description: sectionMeta("tags").lede,
+    keywords: "classification type bug design new group",
+    section: "tags",
   },
   {
     title: "New files",

@@ -12,6 +12,10 @@ import { plural } from "@/lib/format";
  * filters"), filled by `emptyCopy`.
  */
 const COPY = {
+  "ticket-tag-groups": {
+    title: "No groups yet",
+    sentence: "Such as Type: bug, design or enhancement.",
+  },
   "workspace-first-run": {
     title: "Your workspace is ready",
     sentence:

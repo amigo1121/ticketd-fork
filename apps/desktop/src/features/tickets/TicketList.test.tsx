@@ -493,3 +493,123 @@ test("a row held after the list dropped it still has room for its reference", ()
   const rows = container.querySelector<HTMLElement>(".ticket-rows");
   expect(rows?.style.getPropertyValue("--reference-chars")).toBe("8");
 });
+
+test("the tag count reveals hidden tags in appearance order and Escape keeps focus", async () => {
+  bridge.invoke.mockImplementation(async (command) => {
+    if (command !== "ticket_tag_vocabulary") return [];
+    return {
+      groups: [{ id: "g1", name: "Type" }],
+      tags: [
+        { id: "1", name: "backend", group_id: null },
+        { id: "2", name: "design", group_id: "g1", color: "purple" },
+        { id: "3", name: "urgent", group_id: null, color: "red" },
+      ],
+      read_only: false,
+    };
+  });
+  renderList([ticket({ tags: ["backend", "design", "urgent"] })]);
+
+  expect(await screen.findByRole("img", { name: "Type: design" })).toBeTruthy();
+  const more = screen.getByRole("button", { name: "Show 2 more tags" });
+  fireEvent.focus(more);
+  const disclosure = screen.getByRole("dialog", { name: "More tags" });
+  expect(
+    Array.from(disclosure.querySelectorAll("li")).map(
+      (item) => item.textContent,
+    ),
+  ).toEqual(["urgent", "backend"]);
+  more.focus();
+  fireEvent.keyDown(more, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "More tags" })).toBeNull();
+  expect(document.activeElement).toBe(more);
+  fireEvent.click(more);
+  expect(screen.getByRole("dialog", { name: "More tags" })).toBeTruthy();
+});
+
+test("a compact tag icon discloses its name and description without opening its ticket", async () => {
+  bridge.invoke.mockResolvedValue({
+    groups: [{ id: "type", name: "Type" }],
+    tags: [
+      {
+        id: "bug",
+        group_id: "type",
+        name: "bug",
+        description: "A broken behavior",
+        icon: { kind: "builtin", glyph: "bug" },
+      },
+      {
+        id: "urgent",
+        group_id: null,
+        name: "urgent",
+        icon: { kind: "builtin", glyph: "bug" },
+      },
+    ],
+    read_only: false,
+  });
+  const onOpen = vi.fn();
+  renderList([ticket({ tags: ["bug", "urgent"] })], { onOpen });
+  const primary = await screen.findByRole("button", { name: "Type: bug" });
+  expect(primary.textContent).toBe("");
+  expect(screen.getByRole("button", { name: "urgent" }).textContent).toBe("");
+  fireEvent.click(primary);
+  expect((await screen.findByRole("tooltip")).textContent).toContain(
+    "A broken behavior",
+  );
+  expect(onOpen).not.toHaveBeenCalled();
+  fireEvent.keyDown(primary, { key: "Escape" });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+});
+
+test("the navigator keeps all tag icons in order and discloses tag details on keyboard focus", async () => {
+  const glyph = { kind: "builtin", glyph: "bug" };
+  bridge.invoke.mockResolvedValue({
+    groups: [
+      { id: "type", name: "Type" },
+      { id: "area", name: "Area" },
+    ],
+    tags: [
+      {
+        id: "bug",
+        name: "bug",
+        group_id: "type",
+        description: "A broken behavior",
+      },
+      { id: "code", name: "code", group_id: "area", icon: glyph },
+      { id: "alpha", name: "alpha", group_id: null, icon: glyph },
+      {
+        id: "urgent",
+        name: "urgent",
+        group_id: null,
+        color: "red",
+        icon: glyph,
+      },
+    ],
+    read_only: false,
+  });
+  const onOpen = vi.fn();
+  const { container } = renderList(
+    [ticket({ tags: ["alpha", "bug", "code", "urgent"] })],
+    { selected: "T-KQ1", onOpen },
+  );
+  const pill = await screen.findByRole("img", { name: "Type: bug" });
+  const area = screen.getByRole("button", { name: "Area: code" });
+  const urgent = screen.getByRole("button", { name: "urgent" });
+  const alpha = screen.getByRole("button", { name: "alpha" });
+  const caption = container.querySelector(".ticket-navigator-caption");
+  expect(Array.from(caption?.querySelectorAll("button") ?? [])).toEqual([
+    area,
+    urgent,
+    alpha,
+  ]);
+  expect(area.parentElement?.closest("button")).toBeNull();
+  expect(pill.tabIndex).toBe(0);
+  fireEvent.keyDown(area, { key: "Tab", shiftKey: true });
+  fireEvent.focus(pill);
+  expect((await screen.findByRole("tooltip")).textContent).toContain(
+    "A broken behavior",
+  );
+  fireEvent.keyDown(pill, { key: "Escape" });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  fireEvent.click(area);
+  expect(onOpen).not.toHaveBeenCalled();
+});

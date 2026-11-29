@@ -1,0 +1,246 @@
+[data-tag-color="red"] {
+  --ticket-tag-mark: var(--tag-red-mark);
+  --ticket-tag-tint: var(--tag-red-tint);
+  --ticket-tag-solid: var(--tag-red-solid);
+}
+[data-tag-color="orange"] {
+  --ticket-tag-mark: var(--tag-orange-mark);
+  --ticket-tag-tint: var(--tag-orange-tint);
+  --ticket-tag-solid: var(--tag-orange-solid);
+}
+[data-tag-color="yellow"] {
+  --ticket-tag-mark: var(--tag-yellow-mark);
+  --ticket-tag-tint: var(--tag-yellow-tint);
+  --ticket-tag-solid: var(--tag-yellow-solid);
+}
+[data-tag-color="green"] {
+  --ticket-tag-mark: var(--tag-green-mark);
+  --ticket-tag-tint: var(--tag-green-tint);
+  --ticket-tag-solid: var(--tag-green-solid);
+}
+[data-tag-color="teal"] {
+  --ticket-tag-mark: var(--tag-teal-mark);
+  --ticket-tag-tint: var(--tag-teal-tint);
+  --ticket-tag-solid: var(--tag-teal-solid);
+}
+[data-tag-color="purple"] {
+  --ticket-tag-mark: var(--tag-purple-mark);
+  --ticket-tag-tint: var(--tag-purple-tint);
+  --ticket-tag-solid: var(--tag-purple-solid);
+}
+.ticket-tag-marker {
+  display: inline-grid;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  place-items: center;
+  color: var(--ticket-tag-mark, var(--muted-foreground));
+}
+.ticket-tag-marker[data-marker-size="pill"]:not([data-artwork]) {
+  width: 6px;
+}
+.ticket-tag-marker[data-marker-size="small"],
+.ticket-tag-marker[data-marker-size="pill"][data-artwork] {
+  width: 14px;
+  height: 14px;
+}
+.settings-page-header .ticket-tag-marker[data-marker-size="tile"] {
+  width: 20px;
+  height: 20px;
+}
+.ticket-tag-marker > :is(svg, img) {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.ticket-tag-icon-only {
+  display: inline-grid;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  place-items: center;
+  border-radius: var(--radius);
+}
+button.ticket-tag-icon-only {
+  pointer-events: auto;
+  cursor: pointer;
+}
+button.ticket-tag-icon-only:hover,
+button.ticket-tag-icon-only[data-state$="open"] {
+  background: var(--accent);
+}
+button.ticket-tag-icon-only:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+/* The visible icon is a sibling of the row or card button so it can be
+   focused and tapped independently. This reference sizes its overlay. */
+.ticket-primary-icon > [data-tag-reference] {
+  visibility: hidden;
+}
+.ticket-primary-icon > [data-tag-reference]::before {
+  content: attr(data-tag-reference);
+}
+.ticket-tag-icon-slot {
+  flex: 0 0 24px;
+}
+.ticket-tag-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: currentColor;
+}
+.ticket-tag-marker[data-tag-color="neutral"] .ticket-tag-dot {
+  background: transparent;
+  border: 1px solid currentColor;
+}
+.ticket-tag-marker[data-marker-size="swatch"] .ticket-tag-dot {
+  width: 14px;
+  height: 14px;
+}
+.ui-badge-ticket-tag.ui-badge {
+  display: inline-flex;
+  align-items: center;
+  height: auto;
+  flex: none;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 7px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(--text-caption);
+  font-weight: 400;
+  line-height: var(--text-caption-line);
+  box-shadow: inset 0 0 0 1px var(--input);
+}
+.ui-badge-ticket-tag.ui-badge[data-tag-size="property"] {
+  padding: 3px 8px;
+}
+.ui-badge-ticket-tag.ui-badge[data-tag-size="navigator"] {
+  padding: 0 8px;
+}
+.ui-badge-ticket-tag[data-tag-look="outline"] {
+  color: var(--foreground);
+  box-shadow: inset 0 0 0 1px var(--ticket-tag-mark);
+}
+.ui-badge-ticket-tag[data-tag-look="tint"] {
+  color: var(--foreground);
+  background-color: var(--ticket-tag-tint);
+  box-shadow: none;
+}
+.ui-badge-ticket-tag[data-tag-look="solid"] {
+  color: var(--tag-solid-foreground);
+  background-color: var(--ticket-tag-solid);
+  box-shadow: none;
+}
+.ui-badge-ticket-tag[data-tag-look="solid"] .ticket-tag-marker {
+  color: inherit;
+}
+.ui-badge-ticket-tag:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+@media (forced-colors: active) {
+  .ui-badge-ticket-tag.ui-badge {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .ui-badge-ticket-tag.ui-badge:focus-visible {
+    outline: 2px solid CanvasText;
+    outline-offset: 1px;
+  }
+  .ticket-tag-dot {
+    border: 1px solid currentColor;
+  }
+}
+
+.ticket-row-tags {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 24px;
+  width: 100%;
+}
+.ticket-row-tags > .ui-badge-ticket-tag[data-state],
+.ticket-row-tags > button {
+  pointer-events: auto;
+}
+.ticket-tag-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  gap: 4px;
+  width: max-content;
+  max-width: 100%;
+  max-height: 24px;
+  overflow: clip;
+  visibility: hidden;
+  pointer-events: none;
+}
+.ticket-more-tags {
+  display: inline-grid;
+  width: max-content;
+  min-width: 24px;
+  height: 24px;
+  flex: none;
+  place-items: center;
+  padding-inline: 4px;
+  color: var(--muted-foreground);
+  border-radius: var(--radius-segment);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--text-caption-line);
+}
+button.ticket-more-tags {
+  position: relative;
+  isolation: isolate;
+  cursor: pointer;
+}
+button.ticket-more-tags:is([data-state="open"], :hover) {
+  color: var(--foreground);
+}
+button.ticket-more-tags:is([data-state="open"], :hover)::before {
+  /* Keep the count highlight aligned with the 20px pills inside its target. */
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 2px;
+  border-radius: inherit;
+  background: var(--accent);
+}
+button.ticket-more-tags:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.ui-popover[data-variant="tag-overflow"] {
+  width: max-content;
+  min-width: 92px;
+  max-width: min(320px, var(--radix-popover-content-available-width));
+  max-height: var(--radix-popover-content-available-height);
+  overflow: auto;
+  padding: 4px;
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-menu);
+}
+.ui-popover[data-variant="tag-overflow"] li {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+  padding: 2px 6px;
+  overflow-wrap: anywhere;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-line);
+}
+
+.ticket-tag-measure > .ui-badge-ticket-tag {
+  max-width: none;
+}
+.ticket-tag-measure [data-tag-sample]::before {
+  content: attr(data-tag-sample);
+}

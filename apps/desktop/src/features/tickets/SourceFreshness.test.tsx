@@ -226,6 +226,7 @@ test("the rail shows the unavailable warning and keeps Refresh; a running refres
         refresh={async () => {}}
       />,
     ),
+    { wrapper: TestReads },
   );
   const section = screen
     .getByRole("heading", { name: "Source" })
@@ -419,6 +420,7 @@ test("discovery provenance follows the core's match flag and links to its settin
         refresh={async () => {}}
       />,
     ),
+    { wrapper: TestReads },
   );
   expect(
     screen.getByText(/No longer matches discovery. It keeps syncing/),

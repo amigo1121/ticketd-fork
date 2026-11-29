@@ -19,6 +19,7 @@ import {
   useDraftRecoveryNotices,
 } from "@/lib/draft-recovery-context";
 import { CreateTicketDialog } from "@/features/tickets/CreateTicketDialog";
+import { TestReads } from "@/lib/workspace-reads/testing";
 import { RestoreDialog } from "./RestoreDialog";
 
 const Notices = () => <main>{useDraftRecoveryNotices()}</main>;
@@ -218,6 +219,8 @@ test("restoring remounts a retained New Ticket draft from the backup", async () 
     if (command === "draft_retentions") return [...records.values()];
     if (command === "draft_cutover_pending") return false;
     if (command === "search_tags") return [];
+    if (command === "ticket_tag_vocabulary")
+      return { groups: [], tags: [], read_only: false };
     if (command === "inspect_backup")
       return {
         path: "backup.sqlite3",
@@ -263,7 +266,13 @@ test("restoring remounts a retained New Ticket draft from the backup", async () 
         onRestored={async () => {}}
       />
     </DraftRecoveryProvider>,
-    { wrapper: RestorePointsProvider },
+    {
+      wrapper: ({ children }) => (
+        <RestorePointsProvider>
+          <TestReads>{children}</TestReads>
+        </RestorePointsProvider>
+      ),
+    },
   );
   await screen.findByText(/Integrity checked/);
   fireEvent.click(screen.getByRole("button", { name: "Replace workspace" }));

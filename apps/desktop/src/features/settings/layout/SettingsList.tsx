@@ -1,4 +1,4 @@
-import type { ReactNode, Ref } from "react";
+import { useImperativeHandle, useRef, type ReactNode, type Ref } from "react";
 import { ChevronRight } from "lucide-react";
 import { cn } from "cn";
 import { IconTile } from "@/components/ui/icon-tile";
@@ -56,7 +56,7 @@ export function SettingsRow({
   /** A 48px row for short one-line items such as a shortcut. */
   tight?: boolean;
   /** Opens what the row stands for, in place. Needs `openLabel`. */
-  onOpen?: () => void;
+  onOpen?: (button: HTMLButtonElement | null) => void;
   /** Names the chevron: "Open Claude Code". */
   openLabel?: string;
   /** Lets an opened dialog return focus to its row's chevron. */
@@ -64,6 +64,11 @@ export function SettingsRow({
   /** Content under the text; with `stacked` it spans the row. */
   children?: ReactNode;
 }) {
+  const openButton = useRef<HTMLButtonElement>(null);
+  useImperativeHandle<HTMLButtonElement | null, HTMLButtonElement | null>(
+    openButtonRef,
+    () => openButton.current,
+  );
   return (
     <div
       className="settings-list-row"
@@ -79,7 +84,7 @@ export function SettingsRow({
               "button, a, input, select, textarea, label, summary, [role='switch'], [contenteditable]",
             )
           )
-            onOpen();
+            onOpen(openButton.current);
         },
       })}
     >
@@ -104,11 +109,11 @@ export function SettingsRow({
           {trailing}
           {onOpen && (
             <button
-              ref={openButtonRef}
               type="button"
               className="settings-row-open"
               aria-label={openLabel}
-              onClick={onOpen}
+              ref={openButton}
+              onClick={(event) => onOpen(event.currentTarget)}
             >
               <ChevronRight size={16} aria-hidden="true" />
             </button>

@@ -95,6 +95,7 @@ function properties(value: Ticket, refresh = vi.fn(async () => {})) {
       onSaved={() => {}}
       refresh={refresh}
     />,
+    { wrapper: TestReads },
   );
   return refresh;
 }
@@ -280,6 +281,7 @@ test("a resolved canonical issue opens its local ticket, and a loop is not follo
       refresh={vi.fn(async () => {})}
       onOpenTicket={onOpen}
     />,
+    { wrapper: TestReads },
   );
   expect(screen.getByText(/^Duplicate of T-KQ9 \(acme\/api#7\)/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Open T-KQ9" }));

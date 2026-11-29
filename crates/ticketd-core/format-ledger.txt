@@ -1357,3 +1357,69 @@ TICKETD_UPDATE_FORMAT_LEDGER=1 cargo test -p ticketd-core --lib format::
 
 ## 111
 + column chats.title_is_custom
+
+## 112
++ table ticket_tag_definitions
++ table ticket_tag_groups
++ column ticket_tag_definitions.group_id
++ column ticket_tag_definitions.id
++ column ticket_tag_definitions.tag_name
++ column ticket_tag_groups.id
++ column ticket_tag_groups.name
++ column ticket_tag_groups.name_key
++ column ticket_tag_groups.position
++ trigger ticket_tag_one_value
++ trigger workspace_change_ticket_tag_definitions_DELETE
++ trigger workspace_change_ticket_tag_definitions_INSERT
++ trigger workspace_change_ticket_tag_definitions_UPDATE
++ trigger workspace_change_ticket_tag_groups_DELETE
++ trigger workspace_change_ticket_tag_groups_INSERT
++ trigger workspace_change_ticket_tag_groups_UPDATE
+
+## 113
++ table ticket_tag_appearance
++ column ticket_tag_appearance.other_look
++ column ticket_tag_appearance.singleton
++ column ticket_tag_definitions.color
++ column ticket_tag_definitions.description
++ column ticket_tag_groups.look
++ trigger workspace_change_ticket_tag_appearance_DELETE
++ trigger workspace_change_ticket_tag_appearance_INSERT
++ trigger workspace_change_ticket_tag_appearance_UPDATE
+
+## 114
++ column ticket_tag_definitions.icon
+
+## 115
++ table ticket_tag_group_removals
++ table ticket_tag_move_guards
++ table ticket_tag_sync_format
++ table ticket_tag_sync_known_groups
++ table ticket_tag_sync_known_memberships
++ column sync_files.displaced_tag_assignments
++ column ticket_tag_group_removals.group_id
++ column ticket_tag_group_removals.receipt
++ column ticket_tag_move_guards.expected_value
++ column ticket_tag_move_guards.receipt_id
++ column ticket_tag_move_guards.recheck
++ column ticket_tag_move_guards.scope
++ column ticket_tag_move_guards.tag_or_group_id
++ column ticket_tag_move_guards.ticket_id
++ column ticket_tag_sync_format.ticket_id
++ column ticket_tag_sync_known_groups.id
++ column ticket_tag_sync_known_memberships.group_id
++ column ticket_tag_sync_known_memberships.tag_name
++ trigger sync_capture_ticket_tag_appearance_INSERT
++ trigger sync_capture_ticket_tag_appearance_UPDATE
++ trigger sync_capture_ticket_tag_definitions_UPDATE_OF_color
++ trigger sync_capture_ticket_tag_definitions_UPDATE_OF_group_id
++ trigger sync_capture_ticket_tag_groups_DELETE
++ trigger sync_capture_ticket_tag_groups_INSERT
++ trigger sync_capture_ticket_tag_groups_UPDATE
++ trigger ticket_tag_move_guard_delete
++ trigger ticket_tag_move_guard_insert
++ trigger ticket_tag_move_guard_membership
++ trigger ticket_tag_move_guard_sync
++ trigger ticket_tag_sync_format_insert
++ trigger ticket_tag_sync_known_group
++ trigger ticket_tag_sync_known_membership

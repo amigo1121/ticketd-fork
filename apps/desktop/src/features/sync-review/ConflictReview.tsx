@@ -200,8 +200,9 @@ export function ConflictReview({
               )}
             </span>
           </div>
-          {fields.map(({ field, section, local, remote, remote_device }) => {
-            const label = conflictLabel(kind, { field, section }, now);
+          {fields.map((entry) => {
+            const { field, local, remote, remote_device } = entry;
+            const label = conflictLabel(kind, entry, now);
             const body = field === "body" || field.endsWith(":body");
             const choice = choiceOf(field);
             return (
@@ -228,6 +229,7 @@ export function ConflictReview({
                           field={field}
                           value={local}
                           against={remote}
+                          imagePng={entry.local_image_png}
                         />
                       }
                     />
@@ -239,6 +241,7 @@ export function ConflictReview({
                           field={field}
                           value={remote}
                           against={local}
+                          imagePng={entry.remote_image_png}
                         />
                       }
                     />
@@ -250,47 +253,48 @@ export function ConflictReview({
                       />
                     )}
                   </ChoiceTiles>
-                  {/* An Automation's steps are taken whole from one desktop. */}
-                  {body && kind !== "automation" && (
-                    <div className="sync-result">
-                      {choice === "edited" ? (
-                        <>
-                          <Textarea
-                            autoFocus
-                            aria-label={`Edited ${label.toLowerCase()}`}
-                            value={drafts[field] ?? ""}
-                            disabled={busy}
-                            onChange={(event) =>
-                              setDrafts({
-                                ...drafts,
-                                [field]: event.target.value,
-                              })
-                            }
-                          />
-                        </>
-                      ) : (
-                        <div>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => {
-                              // The edit starts from the side that was selected.
-                              setDrafts({
-                                ...drafts,
-                                [field]: choice === "remote" ? remote : local,
-                              });
-                              setChoices({ ...choices, [field]: "edited" });
-                            }}
-                          >
-                            <Pencil />
-                            Edit instead
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  )}
+                  {body &&
+                    kind !== "automation" &&
+                    kind !== "ticket_tag_layout" && (
+                      <div className="sync-result">
+                        {choice === "edited" ? (
+                          <>
+                            <Textarea
+                              autoFocus
+                              aria-label={`Edited ${label.toLowerCase()}`}
+                              value={drafts[field] ?? ""}
+                              disabled={busy}
+                              onChange={(event) =>
+                                setDrafts({
+                                  ...drafts,
+                                  [field]: event.target.value,
+                                })
+                              }
+                            />
+                          </>
+                        ) : (
+                          <div>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => {
+                                // The edit starts from the side that was selected.
+                                setDrafts({
+                                  ...drafts,
+                                  [field]: choice === "remote" ? remote : local,
+                                });
+                                setChoices({ ...choices, [field]: "edited" });
+                              }}
+                            >
+                              <Pencil />
+                              Edit instead
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                 </div>
               </Fragment>
             );

@@ -1545,7 +1545,7 @@ fn a_record_held_back_by_a_newer_format_file_is_not_a_pending_upload_and_is_put_
     let (version, synced) = desks.file(&key);
     let newer = String::from_utf8(synced)
         .unwrap()
-        .replacen("format: 1\n", "format: 7\n", 1);
+        .replacen("format: 1\n", "format: 8\n", 1);
     desks
         .remote
         .write(
@@ -2324,6 +2324,8 @@ fn a_format_97_workspace_with_a_drive_binding_becomes_a_google_drive_binding_and
     drop(desk);
     let path = desks.directory.path().join("a");
     let fixture = rusqlite::Connection::open(&path).unwrap();
+    old_workspace::remove_ticket_tag_group_schema(&fixture).unwrap();
+    old_workspace::remove_chat_custom_title(&fixture).unwrap();
     old_workspace::remove_github_integration(&fixture);
     old_workspace::remove_workspace_instructions(&fixture).unwrap();
     let mut columns = String::new();
@@ -2386,6 +2388,8 @@ fn a_format_98_s3_binding_has_no_endpoint_recorded_until_the_desktop_records_one
         .unwrap();
     drop(desk);
     let fixture = rusqlite::Connection::open(&path).unwrap();
+    old_workspace::remove_ticket_tag_group_schema(&fixture).unwrap();
+    old_workspace::remove_chat_custom_title(&fixture).unwrap();
     old_workspace::remove_github_integration(&fixture);
     old_workspace::remove_workspace_instructions(&fixture).unwrap();
     fixture

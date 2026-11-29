@@ -1,4 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type {
+  TicketTagColor,
+  TicketTagIcon,
+} from "@/lib/api/ticket-tag-groups";
 import { client, type Project, type Ticket } from "@/lib/api/client";
 import { inboxClient } from "@/lib/api/inbox";
 import { failureText } from "@/lib/api/describe-failure";
@@ -16,12 +20,22 @@ import {
 } from "@/features/tickets/ticket-source";
 import { reminderPresets } from "@/features/tickets/reminder-presets";
 import type { TicketCommandScope } from "@/lib/ticket-command-actions";
+import {
+  ordinaryTagChoice,
+  ticketTagChoices,
+  useTicketTagVocabulary,
+  type TicketTagChoice,
+} from "@/features/tickets/ticket-tag-choices";
 
 type Option = {
   value: string;
   label: string;
   selected?: boolean;
   group?: string;
+  groupId?: string;
+  change?: TicketTagChoice;
+  color?: TicketTagColor;
+  artwork?: TicketTagIcon | null;
 };
 export function useTicketCommands({
   reference,
@@ -31,6 +45,7 @@ export function useTicketCommands({
   query,
   projects,
   plans,
+  keepTagPickerOpen = false,
   close,
   refresh,
 }: {
@@ -41,12 +56,14 @@ export function useTicketCommands({
   query: string;
   projects: Project[];
   plans: { id: string; name: string; archived: boolean }[];
+  keepTagPickerOpen?: boolean;
   close: () => void;
   /** The write report, with the Ticket the write returned. */
   refresh: (returned?: Ticket) => Promise<void>;
 }) {
   const [target, setTarget] = useState<Ticket | null>(null);
   const [tags, setTags] = useState<string[]>([]);
+  const tagRead = useTicketTagVocabulary(open && scope === "Tags");
   const [due, setDue] = useState<string | null>(null);
   const [reminderLoaded, setReminderLoaded] = useState<string | null>(null);
   const [reminderReads, setReminderReads] = useState(0);
@@ -76,7 +93,9 @@ export function useTicketCommands({
   const [duplicate, setDuplicate] = useState(false);
   const [leaving, setLeaving] = useState<string | null>(null);
   const blocked =
-    editingBlockedReason(useWorkspaceState()) !== null || !!target?.trashed;
+    editingBlockedReason(useWorkspaceState()) !== null ||
+    !!target?.trashed ||
+    (scope === "Tags" && tagRead.vocabulary?.read_only === true);
   const line = useStatusLine();
   useEffect(() => {
     if (!open || !reference) return;
@@ -183,12 +202,8 @@ export function useTicketCommands({
       ];
     if (scope === "Plan")
       options = planAssignmentChoices(plans, ticket.plan_id);
-    if (scope === "Tags")
-      options = [...new Set([...tags, ...ticket.tags])].map((value) => ({
-        value,
-        label: value,
-        selected: ticket.tags.includes(value),
-      }));
+    if (scope === "Tags" && tagRead.vocabulary)
+      options = ticketTagChoices(ticket.tags, tags, tagRead.vocabulary);
     if (scope === "Reminder")
       options = [
         ...presets.map((p) => ({ value: p.key, label: p.label })),
@@ -202,12 +217,15 @@ export function useTicketCommands({
   if (
     ticket &&
     scope === "Tags" &&
+    tagRead.vocabulary &&
     query.trim() &&
     !options.some(
-      (option) => option.value.toLowerCase() === query.trim().toLowerCase(),
+      (option) => option.label.toLowerCase() === query.trim().toLowerCase(),
     )
   )
-    options.push({ value: query.trim(), label: `Create “${query.trim()}”` });
+    options.push(
+      ordinaryTagChoice(query.trim().toLowerCase(), ticket.tags, true),
+    );
   if (scope === "Project" && query.trim()) {
     const needle = query.trim().toLowerCase();
     options = options.filter((option) =>
@@ -287,8 +305,8 @@ export function useTicketCommands({
     }
     const reference = subject.reference;
     let forward: () => Promise<Ticket | void>;
-    let undo: () => Promise<Ticket | void>;
-    let message: string;
+    let undo: (() => Promise<Ticket | void>) | undefined;
+    let message: string | undefined;
     let failureAction = `change ${scope.toLowerCase()}`;
     switch (scope) {
       case "Status":
@@ -316,20 +334,42 @@ export function useTicketCommands({
           : `Removed ${reference} from its Plan`;
         break;
       case "Tags": {
-        const removing = subject.tags.includes(value);
+        const choice = options.find((option) => option.value === value)?.change;
+        if (!choice) return;
+        if (choice.kind === "group") {
+          const { group, previous, next } = choice;
+          const from = previous?.id ?? null;
+          const to = next?.id ?? null;
+          forward = () =>
+            client.setTicketTagGroupValue(reference, group.id, from, to);
+          // Reaffirming a value also settles assignments waiting on sync.
+          if (from === to) break;
+          undo = () =>
+            client.setTicketTagGroupValue(reference, group.id, to, from);
+          if (next) {
+            message = previous
+              ? `Changed ${reference} from ${previous.name} to ${next.name}`
+              : `Added ${next.name} to ${reference}`;
+          } else if (previous) {
+            message = `Removed ${previous.name} from ${reference}`;
+          }
+          break;
+        }
+        const { name } = choice;
+        const removing = subject.tags.includes(name);
         forward = () =>
           client.changeTag(
             removing ? "remove_tag" : "add_tag",
             reference,
-            value,
+            name,
           );
         undo = () =>
           client.changeTag(
             removing ? "add_tag" : "remove_tag",
             reference,
-            value,
+            name,
           );
-        message = `${removing ? "Removed" : "Added"} ${value} ${removing ? "from" : "to"} ${reference}`;
+        message = `${removing ? "Removed" : "Added"} ${name} ${removing ? "from" : "to"} ${reference}`;
         break;
       }
       case "Reminder": {
@@ -366,22 +406,35 @@ export function useTicketCommands({
       if (currentOpening.current === opening) {
         setRetry(null);
         setError("");
-        close();
+        if (keepTagPickerOpen && scope === "Tags" && written)
+          setTarget(written);
+        else close();
       }
-      line.show({
-        message,
-        ...((scope !== "Status" || subject.status !== "Duplicate") &&
-        (scope !== "Project" ||
-          !projects.some(
-            (project) => project.id === subject.project_id && project.archived,
-          ))
-          ? {
-              undo: async () => {
-                await refresh((await undo()) ?? undefined);
-              },
-            }
-          : {}),
-      });
+      const reverse = undo;
+      if (message)
+        line.show({
+          message,
+          ...(reverse &&
+          (scope !== "Status" || subject.status !== "Duplicate") &&
+          (scope !== "Project" ||
+            !projects.some(
+              (project) =>
+                project.id === subject.project_id && project.archived,
+            ))
+            ? {
+                undo: async () => {
+                  const restored = (await reverse()) ?? undefined;
+                  if (
+                    scope === "Tags" &&
+                    restored &&
+                    currentOpening.current === opening
+                  )
+                    setTarget(restored);
+                  await refresh(restored);
+                },
+              }
+            : {}),
+        });
       await refresh(written ?? undefined).catch((reason: unknown) =>
         line.show({
           message: `Saved, not refreshed. ${failureText(reason, "refresh the ticket")}`,
@@ -406,16 +459,31 @@ export function useTicketCommands({
   return {
     ticket,
     options,
+    tagGroups: scope === "Tags" ? groupTagOptions(options) : [],
     projectHint: archivedMatch ? archivedProjectHint(archivedMatch) : undefined,
     apply,
     blocked,
     pending: pending || (scope === "Reminder" && reminderLoaded !== reference),
     due,
-    error,
-    retry,
+    error: error || (scope === "Tags" ? tagRead.error : ""),
+    retry: retry ?? (scope === "Tags" && tagRead.error ? tagRead.retry : null),
     duplicate,
     setDuplicate,
     leaving,
     setLeaving,
   };
+}
+
+function groupTagOptions(options: Option[]) {
+  const groups = new Map<
+    string,
+    { heading: string | undefined; options: Option[] }
+  >();
+  for (const option of options) {
+    const key = option.groupId ?? "ordinary-tags";
+    const group = groups.get(key);
+    if (group) group.options.push(option);
+    else groups.set(key, { heading: option.group, options: [option] });
+  }
+  return [...groups.values()];
 }

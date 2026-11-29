@@ -78,6 +78,28 @@ fn a_ticket_exports_as_one_markdown_file_with_a_yaml_header() {
     assert_eq!(SyncRecord::parse(&record.to_markdown()).unwrap(), record);
 }
 
+#[test]
+fn a_group_value_exports_even_without_the_empty_list_marker() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut workspace = workspace(&directory, "a.sqlite3");
+    let group = workspace
+        .create_ticket_tag_group("Type", &["bug".into()])
+        .unwrap();
+    let ticket = workspace.create_ticket("Fix login").unwrap();
+    workspace.add_tag(&ticket.reference, "bug").unwrap();
+    let mut record = workspace
+        .export_sync_record(SyncKind::Ticket, &ticket.id)
+        .unwrap();
+    record.fields.remove("group_values");
+    let text = record.to_markdown();
+    assert!(text.contains("format: 7\n"));
+    let round_trip = SyncRecord::parse(&text).unwrap();
+    assert_eq!(
+        round_trip.fields.get(&format!("tag_group_{}", group.id)),
+        Some(&SyncValue::Text("bug".into()))
+    );
+}
+
 /// A Workspace using every synced record kind, field and relationship.
 #[allow(clippy::unwrap_used)] // Test setup; a failure here fails the test.
 fn populated(directory: &tempfile::TempDir) -> Workspace {
@@ -182,8 +204,8 @@ fn every_record_kind_round_trips_into_an_empty_workspace() {
     let files = export_all(&source);
     assert_eq!(
         SyncKind::ALL.map(|kind| source.sync_record_ids(kind).unwrap().len()),
-        // Agents and Automations round-trip in `automation_sync.rs`.
-        [1, 3, 1, 1, 4, 0, 0]
+        // Vocabulary, Agents and Automations round-trip in their own integration tests.
+        [0, 0, 1, 3, 1, 1, 4, 0, 0]
     );
 
     // Reversed: every relationship arrives before its target.
@@ -438,7 +460,7 @@ fn a_malformed_file_is_rejected_with_the_reason_and_changes_nothing() {
             good.replace("trashed: false", "parent: \"T-KQ1\""),
             "'parent'",
         ),
-        (good.replace("format: 1", "format: 7"), "newer ticketd"),
+        (good.replace("format: 1", "format: 8"), "newer ticketd"),
         (good.replace("format: 1", "format: one"), "'format'"),
         (
             good.replace("trashed: false", "source_provider: \"github\""),

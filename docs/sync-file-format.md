@@ -1,6 +1,6 @@
 # Sync file format
 
-Workspace sync writes every ticket, Document, Plan, project, Automation and Automation agent as one Markdown file. The Workspace's workflow guide choice has a file of its own. This page is the convention for those files. The converter is `crates/ticketd-core/src/sync_files.rs`; it reads and writes files as text and knows nothing about where they are stored.
+Workspace sync writes every ticket, Document, Plan, project, Automation and Automation agent as one Markdown file. A Workspace with ticket tag groups or customized tags also writes its group layout and individual tag appearance files. The Workspace's workflow guide choice has its own file. This page is the convention for those files. The converter is `crates/ticketd-core/src/sync_files.rs`; it reads and writes files as text and knows nothing about where they are stored.
 
 ## Files
 
@@ -13,6 +13,8 @@ Workspace sync writes every ticket, Document, Plan, project, Automation and Auto
 | Project               | `projects/`               | The name                                              |
 | Automation            | `automations/`            | The name, or `Untitled.md`                            |
 | Automation agent      | `automation_agents/`      | The name, or `Untitled.md`                            |
+| Ticket tag layout     | `ticket_tag_layouts/`     | `Ticket tag groups.md`                                |
+| Ticket tag appearance | `ticket_tag_appearances/` | The stored tag name                                   |
 
 The file name is a readable label. Characters a file system or a Drive listing would not show as typed (`/ \ : * ? " < > |` and control characters) are dropped, each run of them and of spaces becomes one space, and a name longer than 80 characters is cut at a word and ends with `…`. It changes when the title does, may repeat, and is never used to find a record. A record's identity is its GUID, which never changes: it is the `id` field of the header, and ticketd also sets it as a property on the Drive file, which is how a file is found. A file that has no such property, such as one created by hand in the folder, is not a record.
 
@@ -54,8 +56,8 @@ Reproduced with an expired session cookie.
 
 The same record always produces the same bytes, so a file changes only when its record does.
 
-- `kind` comes first, then `format`, then `id`. A Project uses format 4. A ticket with an external source uses format 3. A Document with a role uses format 6, with its summary if present. A Document with only a summary uses format 5. The workflow guide choice uses format 6. Other records use format 1.
-- Fields appear in the order of the tables below. A field with no value is left out, except that a true-or-false field is always written.
+- `kind` comes first, then `format`, then `id`. A Project uses format 4. A ticket with an external source uses format 3. A Document with only a summary uses format 5. A Document with a role and the workflow guide choice use format 6. A ticket that has carried a grouped tag value uses format 7, including after its last value clears. A ticketd that does not know the format leaves the file alone. Other records use format 1.
+- Fields appear in the order of the tables below. A field with no value is left out, except that a true-or-false field is always written and a format-7 ticket writes `group_values: []` when it has no group values.
 - Every text value is a double-quoted YAML string on one line. A whole number is written bare. Lists are written one item per line, sorted.
 - Times are RFC 3339 instants.
 - A file written to storage also carries comments for readers: `# synced from:` with the name of the desktop that wrote it, and the Ticket reference beside each ticket GUID. Comments are never read back as data; the GUID alone identifies a record.
@@ -93,52 +95,70 @@ A file that disappears from the folder is not a deletion. The next sync run of a
 
 Every relationship is written in exactly one file, as the GUID of the other record.
 
-| Relationship                | Written in                                         |
-| --------------------------- | -------------------------------------------------- |
-| Dependency                  | The blocked ticket: `blocked_by`                   |
-| Subticket                   | The child: `parent`                                |
-| Duplicate                   | The duplicate: `duplicate_of`                      |
-| Related                     | The ticket whose id sorts first: `related`         |
-| Discovered                  | The ticket the work was done on: `discovered`      |
-| Project and Plan membership | The ticket: `project`, `plan`                      |
-| Linked Documents            | The ticket or Plan: `documents`; the Plan's `spec` |
-| Attachments                 | The ticket: `attachments`                          |
-| Tags                        | The tagged ticket or Document: `tags`              |
-| Supporting Document         | The Activity: `document`                           |
-| Originating Activity        | The Document: `origin_activity`                    |
-| Workflow guide in use       | The Workspace instructions file, in `guide`        |
+| Relationship                      | Written in                                         |
+| --------------------------------- | -------------------------------------------------- |
+| Dependency                        | The blocked ticket: `blocked_by`                   |
+| Subticket                         | The child: `parent`                                |
+| Duplicate                         | The duplicate: `duplicate_of`                      |
+| Related                           | The ticket whose id sorts first: `related`         |
+| Discovered                        | The ticket the work was done on: `discovered`      |
+| Project and Plan membership       | The ticket: `project`, `plan`                      |
+| Linked Documents                  | The ticket or Plan: `documents`; the Plan's `spec` |
+| Attachments                       | The ticket: `attachments`                          |
+| Ordinary ticket and Document tags | The tagged record: `tags`                          |
+| Grouped ticket tags               | The tagged ticket: `group_values`                  |
+| Supporting Document               | The Activity: `document`                           |
+| Originating Activity              | The Document: `origin_activity`                    |
+| Workflow guide in use             | The Workspace instructions file: `guide`           |
 
 A file may arrive before a record it names. The relationship is then left out and reported; applying the same file again after the other record arrives completes it. Mentions and links inside Markdown text resolve once their target is present.
 `blocked_since` orders dependencies the same way on every device. When changes from different devices together make a dependency loop, every device removes the dependency in the loop that began last; equal times fall back to the GUIDs. A dependency added by hand without a time counts as the earliest. A loop of parents is broken the same way, by the GUIDs alone.
 
 The ticket that lost the relationship lists it in `blocked_by_removed` or `parent_removed`, as the other ticket's GUID followed by the time of the dependency when it has one. A parent link that is made again on purpose and removed again is listed once more, as the GUID followed by the number of that removal (`<GUID> 2`), so it is a removal of its own; a dependency made again has a new time. A desktop records a notice and an Activity entry for each item once, whether it removed the relationship itself or received the file; items are never taken out again. A removal that arrives together with a ticket new to that desktop is recorded as already read.
 
+## Ticket tag groups
+
+A single format-1 `ticket_tag_layout` record has the fixed ID `93833a4b-73e3-4fb3-833c-7a3363538cab`. Its body is a JSON object with `groups` in display order (each has an `id`, `name` and `look`), a `membership` object mapping stored tag names to group IDs, and `other_look`. The groups and their membership travel together. Reordering and renaming a group keep its ID. Removing it removes its membership, returning its tags to Other tags. Competing layout edits go to Needs review as one field.
+
+A format-1 `ticket_tag_appearance` record has the tag's stable ID in the header and carries `name`, `color`, an optional `description` and an optional `icon`. The ID is UUID v5 using namespace `e8c8aa24-34c4-4e0a-a898-37456ce30366` and the exact stored tag name in UTF-8. The tag name is trimmed and lowercased at creation and kept when moving between groups. The `icon` field is a JSON string containing a built-in glyph or a base64-encoded static PNG thumbnail of at most 96 by 96 pixels and 48 KiB. One file per tag keeps artwork independently bounded. A cleared icon is represented by absence. Files have no original image path and apply regardless of Attachment download settings.
+
+A format-7 ticket writes each selection as one `<group GUID> <stored tag name>` item in `group_values`. Each group is one field for merge, so a selection and a concurrent clear can conflict. Ordinary ticket tags and all Document tags still merge as sets of names. A ticket in an earlier format represents its selections in the flat `tags` list. The reader interprets the last-synced, local and incoming selections under the current layout before comparing edits, so moving a tag keeps the assignment's identity. If the ticket arrives before its group or a new membership, the merge can use the group ID from the file. The tag can appear in Other tags while membership is pending, or wait for the layout if it still belongs to a different group on this desktop. Each Workspace remembers the groups and memberships it has applied. Files naming a removed group or a previously seen membership follow the current layout.
+
+A newly selected tag can name a previously seen membership that is absent from the current layout. If the receiving desktop has also changed that group's value, the assignments wait until the listed layout has applied. Other ticket fields still sync. If the layout restores the membership, the competing choices go to Needs review. Otherwise the assignments follow the applied layout.
+
+If a layout would put more than one existing value in a group on a ticket, the desktop keeps the earlier layout and retries after applying the arriving tickets. If those files cannot settle the overlap, the Inbox points to the affected ticket so the person can choose which value to keep. A legacy flat ticket with more than one value in a current group keeps its existing selection and offers the same way to settle the pending values. The pending files survive restarting and an interrupted sync. A missing ticket or vocabulary file is never a deletion.
+
+When a published layout move changes a saved tag's group, sync rewrites the ticket's group values so a newly connected Workspace can read the assignment. If a layout exceeds the file size limit, tickets that depend on the unpublished membership wait while independent tickets and other records can still upload. When another desktop writes the layout first, the uploader compares its memberships with the layout that reached storage. If that version cannot be read, tickets with a current or previous tag assignment wait. Other records can still upload.
+
+Older versions ignore the two vocabulary folders. They can still write tickets in earlier formats and flat Document tags. When an updated desktop applies a grouped value to a ticket, its file moves to format 7 and stays there through a clear or a move to Other tags. Before continuing to edit those tickets from another desktop, update that desktop to a version that reads format 7. Backups keep the vocabulary, artwork and assignments and require a ticketd that reads the backup's Workspace format.
+
 ## Fields
 
 ### Ticket
 
-| Field                | Value                                                                 |
-| -------------------- | --------------------------------------------------------------------- |
-| `ref`                | Required. The Ticket reference; it never changes.                     |
-| `title`              | Required, not blank.                                                  |
-| `status`             | Required: Todo, In progress, In review, Done, Canceled or Duplicate.  |
-| `project`, `plan`    | GUID of the project and of the Plan.                                  |
-| `parent`             | GUID of the parent ticket.                                            |
-| `blocked_by`         | GUIDs of the tickets that block this one.                             |
-| `blocked_since`      | One `<GUID> <time>` item per blocking ticket: when it began to block. |
-| `blocked_by_removed` | Dependencies sync removed to break a loop; see Relationships.         |
-| `parent_removed`     | A parent sync removed to break a loop; see Relationships.             |
-| `related`            | GUIDs of related tickets whose id sorts after this ticket's.          |
-| `discovered`         | GUIDs of tickets discovered while working on this one.                |
-| `duplicate_of`       | GUID of the canonical ticket.                                         |
-| `duplicate_restore`  | The status the ticket returns to when it stops being a duplicate.     |
-| `tags`               | Lowercase tag names.                                                  |
-| `documents`          | GUIDs of linked Documents.                                            |
-| `attachments`        | GUIDs of attached files.                                              |
-| `trashed`            | Whether the ticket is in Trash.                                       |
-| `following`          | Whether the person follows the ticket.                                |
-| `reminder`           | When the Ticket reminder is due.                                      |
-| `source_*`           | External-source provenance; see below.                                |
+| Field                | Value                                                                  |
+| -------------------- | ---------------------------------------------------------------------- |
+| `ref`                | Required. The Ticket reference; it never changes.                      |
+| `title`              | Required, not blank.                                                   |
+| `status`             | Required: Todo, In progress, In review, Done, Canceled or Duplicate.   |
+| `project`, `plan`    | GUID of the project and of the Plan.                                   |
+| `parent`             | GUID of the parent ticket.                                             |
+| `blocked_by`         | GUIDs of the tickets that block this one.                              |
+| `blocked_since`      | One `<GUID> <time>` item per blocking ticket: when it began to block.  |
+| `blocked_by_removed` | Dependencies sync removed to break a loop; see Relationships.          |
+| `parent_removed`     | A parent sync removed to break a loop; see Relationships.              |
+| `related`            | GUIDs of related tickets whose id sorts after this ticket's.           |
+| `discovered`         | GUIDs of tickets discovered while working on this one.                 |
+| `duplicate_of`       | GUID of the canonical ticket.                                          |
+| `duplicate_restore`  | The status the ticket returns to when it stops being a duplicate.      |
+| `group_values`       | Format 7. At most one `<group GUID> <stored tag name>` item per group. |
+| `tags`               | Lowercase tag names.                                                   |
+| `documents`          | GUIDs of linked Documents.                                             |
+| `attachments`        | GUIDs of attached files.                                               |
+| `trashed`            | Whether the ticket is in Trash.                                        |
+| `following`          | Whether the person follows the ticket.                                 |
+| `reminder`           | When the Ticket reminder is due.                                       |
+| `source_*`           | External-source provenance; see below.                                 |
 
 The text after the header is the description. Activities and Implementation evidence follow as sections, oldest first.
 
@@ -295,7 +315,9 @@ Deleting an Automation or an agent sets `trashed`; the file stays, as sync delet
 
 ## What stays on the device
 
-These are never written to a sync file: Project checkout folders and remotes, Attention inbox entries and their read state, recently opened Documents, credentials, source connection settings, the conversation and refresh state fetched from an external source, publication attempts, automatic history entries, the time a ticket or Document last changed, tags no record uses, whether an Automation is on, how far it has read the Workspace event log, Workspace events, and Automation runs.
+These are never written to a sync file: Project checkout folders and remotes, Attention inbox entries and their read state, recently opened Documents, credentials, source connection settings, the conversation and refresh state fetched from an external source, publication attempts, automatic history entries, the time a ticket or Document last changed, whether an Automation is on, how far it has read the Workspace event log, Workspace events, and Automation runs.
+
+Ordinary tags with no assignments and no appearance record stay on the device. Group membership and customized appearances travel even when no ticket uses the tag.
 
 A Project that arrives from another device has no checkout folder or Project remote until set on this device. An Automation that arrives from another device is off until it is switched on on this device, whatever it is on the device it came from. One that is on here and arrives changed so that a step is unfinished, or deleted, is switched off here.
 
@@ -309,7 +331,7 @@ Beside the record folders, a Workspace folder holds:
 
 - `Uploads/` (Google Drive only): the files a person attaches while Files keeps new files in Google Drive and Workspace sync is on Google Drive. They are the person's own files, not Workspace files. The folder carries its own mark, `ticketdUploads` set to the Workspace folder's identity, and never the Workspace folder's mark (`ticketdSync`), so no listing of the Workspace folder reaches it: sync does not read what is inside it as records or Attachments, never writes, renames, replaces or removes anything in it, and keeps no state about it. A Drive file in it that happens to carry a record's marks (`ticketdKind` and `ticketdId`) is not read either. Whichever desktop needs it first creates it, once; a desktop finds it again by its mark, never by its name, and the oldest one is used if two exist. Replacing a Workspace, disconnecting and connecting again leave it as it is. S3 has no such folder: Files cannot keep new files there.
 
-The folder layout in Google Drive, then, is the Workspace folder (named for the Workspace, marked `ticketdSync` with the role `workspace`) holding `tickets/`, `documents/`, `plans/`, `projects/`, `automations/`, `automation_agents/` and `attachments/`, the two JSON files and, once Files uses it, `Uploads/`. Adding `Uploads/` changes no format number: no ticketd before it looks in a folder it does not know.
+In Google Drive, the Workspace folder carries the Workspace name and the `ticketdSync` mark with the role `workspace`. It holds the record folders listed above, `attachments/`, the two JSON files and, once Files uses it, `Uploads/`. Older versions skip folders they do not recognize, including the ticket tag vocabulary folders.
 
 Every desktop writes the two JSON files. A desktop whose write meets a newer file reads it and adds its own entries again, and each sync run puts back an entry of its own that is missing. Editing these files by hand is not supported: an entry that does not validate is ignored.
 

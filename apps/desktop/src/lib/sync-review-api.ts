@@ -18,6 +18,8 @@ const recordKindSchema = z.enum([
   "project",
   "automation_agent",
   "automation",
+  "ticket_tag_layout",
+  "ticket_tag_appearance",
 ]);
 export type RecordKind = z.infer<typeof recordKindSchema>;
 export type VersionedKind = "ticket" | "document";
@@ -31,11 +33,20 @@ const conflictSummarySchema = z.object({
   title: z.string(),
   /** Keys of the fields changed on two desktops, such as `status` and `body`. */
   fields: z.array(z.string()),
+  field_labels: z.record(z.string(), z.string()).optional(),
   detected_at: z.string(),
   /** Local Inbox read state of the conflict's entry. */
   read: z.boolean(),
 });
 export type ConflictSummary = z.infer<typeof conflictSummarySchema>;
+
+// The native bridge also decodes the PNG and checks its dimensions and byte limit.
+const iconPreviewSchema = z
+  .base64()
+  .max(65_536)
+  .startsWith("iVBORw0KGgo")
+  .optional()
+  .catch(undefined);
 
 const conflictSchema = conflictSummarySchema.extend({
   /** This desktop's name. */
@@ -44,6 +55,7 @@ const conflictSchema = conflictSummarySchema.extend({
     z.object({
       /** The key a choice is sent back under. */
       field: z.string(),
+      label: z.string().optional(),
       /** The Activity or Implementation evidence the field is inside, if any. */
       section: z
         .object({
@@ -55,9 +67,11 @@ const conflictSchema = conflictSummarySchema.extend({
         })
         .nullable(),
       local: z.string(),
+      local_image_png: iconPreviewSchema,
       /** When this desktop last changed the field; null when nothing recorded it. */
       local_changed_at: z.string().nullable(),
       remote: z.string(),
+      remote_image_png: iconPreviewSchema,
       /** When Drive received the other value; null when Drive could not say. */
       remote_changed_at: z.string().nullable(),
       /** Name of the desktop the other value came from. */
@@ -115,6 +129,13 @@ const noticeSchema = z.discriminatedUnion("kind", [
   z.object({ ...fileNotice, kind: z.literal("replaced_file") }),
   /** A record of this desktop is too large to upload. */
   z.object({ ...fileNotice, kind: z.literal("oversized_record") }),
+  z.object({
+    ...noticeBase,
+    kind: z.literal("tag_assignments_waiting"),
+    candidates: z.array(z.string()),
+    reference: z.string(),
+    title: z.string(),
+  }),
 ]);
 export type Notice = z.infer<typeof noticeSchema>;
 

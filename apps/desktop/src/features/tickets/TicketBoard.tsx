@@ -1,7 +1,10 @@
 import {
+  createContext,
   memo,
+  useContext,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -48,6 +51,12 @@ import { useConflicts } from "@/features/sync-review/use-conflicts";
 import { ConfirmLeaveDuplicate } from "./ConfirmLeaveDuplicate";
 import { Duplicates } from "./Duplicates";
 import { RowTags } from "./RowTags";
+import { TicketTagPill } from "./TicketTagPill";
+import {
+  ticketTagDisplay,
+  ticketTagLabel,
+  useTicketTagDisplay,
+} from "./ticket-tag-display";
 import { StatusIcon } from "./StatusIcon";
 import { SourcePill } from "./TicketList";
 import {
@@ -74,6 +83,7 @@ import "./ticket-board.css";
 const BOARD_PAGE = 50;
 /** Terminal statuses fold to a 40px header until someone opens them. */
 const FOLDED_BY_DEFAULT = new Set(["Canceled", "Duplicate"]);
+const BoardTagDisplay = createContext(ticketTagDisplay());
 
 /**
  * The status board (DESIGN.md section 6, S5). Columns share the width
@@ -100,10 +110,16 @@ export function TicketBoard({
   onAdd?: ((status: string, trigger: HTMLButtonElement) => void) | undefined;
 }) {
   const { statusAction } = workspace;
+  const tagDisplay = useTicketTagDisplay(
+    workspace.board.columns.some((column) =>
+      column.tickets.some((ticket) => ticket.tags.length > 0),
+    ),
+  );
   // Columns are the statuses, so only the other filters can empty one.
   const narrowed = Boolean(
     workspace.query ||
     workspace.tags ||
+    workspace.tagGroups.length ||
     workspace.family ||
     workspace.plan !== workspace.navigation.plan ||
     workspace.availability,
@@ -302,7 +318,7 @@ export function TicketBoard({
     projects: workspace.projects,
   };
   return (
-    <>
+    <BoardTagDisplay value={tagDisplay}>
       {statusAction.review?.status === "Duplicate" && (
         <Duplicates
           ticket={statusAction.review.ticket}
@@ -681,7 +697,7 @@ export function TicketBoard({
       {narrowed && (
         <p className="board-summary">Counts reflect current filters.</p>
       )}
-    </>
+    </BoardTagDisplay>
   );
 }
 
@@ -791,12 +807,29 @@ const BoardCard = memo(function BoardCard({
           : "";
   const source = externalSource(ticket);
   const state = readiness(ticket);
+  const { tagsFor, primaryHasIcons } = useContext(BoardTagDisplay);
+  const tags = useMemo(() => tagsFor(ticket.tags), [tagsFor, ticket.tags]);
+  const primary = tags[0]?.primary ? tags[0] : undefined;
+  const describedPrimary =
+    !copy && primary && !primary.icon && primary.description ? primary : null;
+  const footerTags = useMemo(
+    () => (primary ? tags.slice(1) : tags),
+    [primary, tags],
+  );
   const context = rowContextItem(ticket, {
     showPlan,
     showProject,
     plans,
     projects,
   });
+  const hasContext = !!context || !ticket.project_id;
+  const footerContext = useRef<HTMLSpanElement>(null);
+  const saving = pending && (
+    <span className="board-card-pending" role="status">
+      <Loader2 aria-hidden="true" className="animate-spin" />
+      Saving…
+    </span>
+  );
   return (
     <TakesItsInitial>
       <m.div
@@ -820,6 +853,11 @@ const BoardCard = memo(function BoardCard({
           size="card"
           data-board-reference={ticket.reference}
           aria-pressed={selected}
+          aria-description={
+            !primary?.icon && primary?.description
+              ? `${ticketTagLabel(primary)}. ${primary.description}`
+              : undefined
+          }
           onPointerDown={(event) => actions.pointerDown(event, ticket)}
           onDragStart={(event) => event.preventDefault()}
           aria-keyshortcuts={ariaKeyShortcuts("board-move")}
@@ -831,39 +869,46 @@ const BoardCard = memo(function BoardCard({
               {ticket.status} {ticket.reference}
             </span>
           )}
-          <span className="board-card-top">
-            <StatusIcon status={ticket.status} size={14} decorative />
+          <span
+            className="board-card-top"
+            data-tag-disclosure={!!describedPrimary || undefined}
+          >
             <Reference>{ticket.reference}</Reference>{" "}
             <span className="sr-only">{ticket.status}</span>{" "}
-            <SourcePill ticket={ticket} />
-            {harness && agentState && (
-              <span className="board-card-agent">
-                <HarnessMark
-                  harness={harness}
-                  name={
-                    chat?.harness_name ??
-                    ticket.progress_summary?.editing_agent ??
-                    "Harness"
-                  }
+            {primary?.icon || (!primary && primaryHasIcons) ? (
+              <span aria-hidden className="ticket-tag-icon-slot" />
+            ) : (
+              primary && (
+                <TicketTagPill
+                  tag={primary}
+                  disclosure={copy || describedPrimary ? "none" : "hover"}
                 />
-                {chat?.status.rank === "working" && (
-                  <Loader2 size={12} className="chat-spin" aria-hidden="true" />
-                )}
-              </span>
+              )
             )}
-            {pending && (
-              <span className="board-card-pending" role="status">
-                <Loader2 aria-hidden="true" className="animate-spin" />
-                Saving…
-              </span>
-            )}
+            <SourcePill ticket={ticket} />
+            {saving}
           </span>{" "}
           <Tooltip content={ticket.title} overflowOnly>
             <span className="board-card-title">{ticket.title}</span>
           </Tooltip>{" "}
           <span className="board-card-meta">
             {agentState && (
-              <span className="board-card-state">{agentState}</span>
+              <span className="board-card-state">
+                {harness && (
+                  <HarnessMark
+                    harness={harness}
+                    name={
+                      chat?.harness_name ??
+                      ticket.progress_summary?.editing_agent ??
+                      "Harness"
+                    }
+                  />
+                )}
+                {chat?.status.rank === "working" && (
+                  <Loader2 size={12} className="chat-spin" aria-hidden="true" />
+                )}
+                {agentState}
+              </span>
             )}
             {needsReview ? (
               <span className="board-card-state">
@@ -890,21 +935,60 @@ const BoardCard = memo(function BoardCard({
                 Reminder due
               </span>
             )}
-            {!context && !ticket.project_id && <span>No project</span>}
-            {context && (
-              <span className="board-card-context">
-                <ContextIcon kind={context.kind} />
-                <span>{context.label}</span>
-              </span>
-            )}
-            <RowTags tags={ticket.tags} />
           </span>
+          {(hasContext || footerTags.length > 0) && (
+            <span
+              className="board-card-footer"
+              data-tags={footerTags.length > 0 || undefined}
+            >
+              {context ? (
+                <span className="board-card-context" ref={footerContext}>
+                  <ContextIcon kind={context.kind} />
+                  <span>{context.label}</span>
+                </span>
+              ) : (
+                !ticket.project_id && (
+                  <span className="board-card-context" ref={footerContext}>
+                    <Folder aria-hidden /> <span>No project</span>
+                  </span>
+                )
+              )}
+            </span>
+          )}
         </Button>
+        {describedPrimary && (
+          <span className="board-card-top board-card-tag-disclosure">
+            <Reference aria-hidden>{ticket.reference}</Reference>
+            <TicketTagPill tag={describedPrimary} disclosure="focus" />
+            <SourcePill ticket={ticket} />
+            {saving}
+          </span>
+        )}
+        {primary?.icon && (
+          <span className="board-card-primary-icon ticket-primary-icon">
+            <Reference aria-hidden data-tag-reference={ticket.reference} />
+            <TicketTagPill
+              tag={primary}
+              iconSurface="board"
+              disclosure={copy ? "none" : "focus"}
+            />
+          </span>
+        )}
+        {footerTags.length > 0 && (
+          <span className="board-card-tags">
+            <RowTags
+              tags={footerTags}
+              interactive={!copy}
+              beside={footerContext}
+              iconSurface="board"
+            />
+          </span>
+        )}
         <span className="board-card-status">
           <DropdownMenu>
             <DropdownMenuTrigger asChild disabled={ticket.trashed || pending}>
               <IconButton
-                variant="outline"
+                variant="ghost"
                 size="icon-card"
                 data-board-status-reference={ticket.reference}
                 label={`Change status of ${ticket.reference}, current status: ${ticket.status}`}

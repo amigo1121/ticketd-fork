@@ -2,12 +2,21 @@
 import {
   cleanup,
   fireEvent,
-  render,
+  render as renderUI,
   screen,
   waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
+import { useState, type ReactElement } from "react";
+import { StatusLineRegion } from "@/components/ui/status-line";
+import { type Ticket } from "@/lib/api/client";
 import { TicketProperties } from "./TicketProperties";
+import { TestReads } from "@/lib/workspace-reads/testing";
+
+function render(ui: ReactElement) {
+  return renderUI(ui, { wrapper: TestReads });
+}
+
 window.ResizeObserver = class {
   observe() {}
   unobserve() {}
@@ -19,6 +28,134 @@ vi.mock("@tauri-apps/api/core", () => bridge);
 afterEach(() => {
   cleanup();
   bridge.invoke.mockReset();
+});
+
+test("the tag picker replaces a group's value and offers guarded Undo", async () => {
+  const original: Ticket = {
+    id: "1",
+    reference: "T-KQ1",
+    title: "Ticket",
+    body: "",
+    status: "Todo",
+    tags: ["bug", "urgent"],
+    project_id: null,
+    plan_id: null,
+    trashed: false,
+    availability: null,
+    parent: null,
+    children: [],
+    prerequisites: [],
+  };
+  const group = { id: "type", name: "Type" };
+  const save = vi.fn(async (args: { nextTagId: string | null }) => ({
+    ...original,
+    tags: args.nextTagId === null ? ["urgent"] : [args.nextTagId, "urgent"],
+  }));
+  bridge.invoke.mockImplementation(async (command: string, args) => {
+    if (command === "ticket_tag_vocabulary")
+      return {
+        groups: [group],
+        tags: ["bug", "design"].map((value) => ({
+          id: value,
+          name: value,
+          group_id: group.id,
+        })),
+        read_only: false,
+      };
+    if (command === "search_tags") return ["bug", "design", "urgent"];
+    if (command === "show_ticket") return original;
+    if (command === "set_ticket_tag_group_value") return save(args);
+    if (command === "remove_tag") return { ...original, tags: ["bug"] };
+    return [];
+  });
+  function Harness() {
+    const [ticket, setTicket] = useState(original);
+    return (
+      <StatusLineRegion>
+        <TicketProperties
+          ticket={ticket}
+          projects={[]}
+          plans={[]}
+          onSaved={setTicket}
+          refresh={async () => {}}
+        />
+      </StatusLineRegion>
+    );
+  }
+  render(<Harness />);
+  fireEvent.click(screen.getByRole("button", { name: "Tags: bug, urgent" }));
+  await screen.findByRole("option", { name: "No type" });
+  const current = screen.getByRole("option", { name: "bug" });
+  expect(current.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(current);
+  await waitFor(() =>
+    expect(save).toHaveBeenNthCalledWith(1, {
+      reference: "T-KQ1",
+      groupId: "type",
+      expectedTagId: "bug",
+      nextTagId: "bug",
+    }),
+  );
+  await waitFor(() =>
+    expect(current.getAttribute("aria-disabled")).toBe("false"),
+  );
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  fireEvent.click(screen.getByRole("option", { name: "design" }));
+  expect(
+    await screen.findByText("Changed T-KQ1 from bug to design"),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("option", { name: "design" }).getAttribute("aria-checked"),
+  ).toBe("true");
+  expect(save).toHaveBeenNthCalledWith(2, {
+    reference: "T-KQ1",
+    groupId: "type",
+    expectedTagId: "bug",
+    nextTagId: "design",
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() =>
+    expect(save).toHaveBeenNthCalledWith(3, {
+      reference: "T-KQ1",
+      groupId: "type",
+      expectedTagId: "design",
+      nextTagId: "bug",
+    }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole("option", { name: "bug" }).getAttribute("aria-checked"),
+    ).toBe("true"),
+  );
+  const empty = screen.getByRole("option", { name: "No type" });
+  fireEvent.click(empty);
+  expect(await screen.findByText("Removed bug from T-KQ1")).toBeTruthy();
+  expect(empty.getAttribute("aria-checked")).toBe("true");
+  expect(save).toHaveBeenNthCalledWith(4, {
+    reference: "T-KQ1",
+    groupId: "type",
+    expectedTagId: "bug",
+    nextTagId: null,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() =>
+    expect(save).toHaveBeenNthCalledWith(5, {
+      reference: "T-KQ1",
+      groupId: "type",
+      expectedTagId: null,
+      nextTagId: "bug",
+    }),
+  );
+  const urgent = screen.getByRole("option", { name: "urgent" });
+  expect(urgent.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(urgent);
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("option", { name: "urgent" })
+        .getAttribute("aria-checked"),
+    ).toBe("false"),
+  );
 });
 test.each([
   [new Error("Database busy; retry"), "The result couldn't be confirmed", true],

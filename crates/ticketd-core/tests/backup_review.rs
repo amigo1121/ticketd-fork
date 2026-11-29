@@ -1,12 +1,12 @@
-#[path = "support/old_workspace.rs"]
-mod old_workspace;
-
 use rusqlite::Connection;
 use ticketd_core::FORMAT_VERSION;
 use ticketd_core::{
     BackupCheck, ChatAttachmentContent, ChatInputChange, ChatLink, ChatLinkKind, DocumentPatch,
     EvidenceInput, EvidenceKind, NewChat, SafetyBackupKind, Workspace, WorkspaceSummary,
 };
+
+#[path = "support/old_workspace.rs"]
+mod old_workspace;
 
 // Clippy only exempts #[test] functions from the unwrap lint, not their helpers.
 #[allow(clippy::unwrap_used)]
@@ -143,6 +143,8 @@ fn attachment_preview_backups_inspect_and_restore_with_their_chat_data() {
         let backup = dir.path().join(format!("preview-{version}.sqlite3"));
         std::fs::copy(&source, &backup).unwrap();
         let fixture = Connection::open(&backup).unwrap();
+        old_workspace::remove_ticket_tag_group_schema(&fixture).unwrap();
+        old_workspace::remove_chat_custom_title(&fixture).unwrap();
         old_workspace::remove_github_integration(&fixture);
         old_workspace::remove_workspace_instructions(&fixture).unwrap();
         fixture

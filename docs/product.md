@@ -78,6 +78,17 @@ See [in-app updates](install.md#in-app-updates).
 - There is one work-item type: **ticket**. Tags such as bug, research, or feature
   provide categories; there is no mandatory issue-type system. Tags come from a
   shared Workspace vocabulary and are independent of other relationships.
+- Settings › Workspace › Tags can give one or more ticket tags a group such as
+  Type. A ticket can have one value from each group and any number of ordinary
+  tags. Choosing a different value replaces the current one. Choosing the empty
+  value clears that group. The ticket offers Undo after saving either change.
+  Document tags stay flat.
+- A workspace tag can use a built-in glyph or an uploaded image. The desktop
+  keeps a static thumbnail with the tag, shows the icon on compact ticket
+  surfaces, and keeps the tag's name in settings, pickers and filters.
+- The ticket list and status board share their filters. Select any combination
+  of values or the empty choice within a group. Tickets must match every
+  selected group and carry every selected individual tag.
 - Only the title is mandatory; project and Plan links are optional. A ticket
   describes an intended outcome, even when it has subtickets.
 - A **Ticket reference** is short and unique across the Workspace: `T-`, the
@@ -447,9 +458,11 @@ relationships connect tickets without affecting readiness or hierarchy
 
 ### Bulk editing
 
-People select tickets in the list and change status, project, or Plan, or add and
-remove tags, across the selection. Each bulk edit applies atomically to every
-selected ticket or to none.
+People select tickets in the list and change status, project, or Plan, add or
+remove tags, or set or clear one tag group across the selection. A group change
+leaves other groups and ordinary tags in place and records the change in each
+ticket's history. Each bulk edit applies atomically to every selected ticket or
+to none.
 
 ### Reminders
 
@@ -726,11 +739,16 @@ below applies to both unless it names one.
   through outages and expired authorization. The Sync status popup and its states work the
   same for both storages and name the one in use.
 - **Conflicts.** Each desktop compares both sides with its last-synced copy. Different
-  fields combine; tags and other sets combine additions and removals. If the same
-  field changed on both, the local value is kept and the record is marked Needs
-  review, with a side-by-side comparison (also reachable from the inbox). Text is
-  never merged automatically. A dependency loop formed by two desktops drops the later
+  fields combine. Each ticket tag group is its own field, and changing a group to
+  no value counts as a change. Ordinary ticket tags, Document tags and other sets
+  combine additions and removals. If the same field changed on both, the local
+  value is kept and the record is marked Needs review, with a side-by-side
+  comparison (also reachable from the inbox). Text is never merged automatically. A dependency loop formed by two desktops drops the later
   dependency everywhere, with a notice. No conflict copies are created.
+- **Ticket tag vocabulary.** Group order, membership, appearance and uploaded
+  thumbnails travel with the Workspace. If a group move and its ticket choices
+  arrive separately, sync waits to apply the move until the choices fit. The
+  Inbox names a ticket if its choices still need attention.
 - **Deletion.** Sync never deletes a record; Trash is a synced field. A missing file or
   failed authorization is never a deletion, and unreadable or newer-format files are
   skipped with a Needs attention notice.

@@ -24,12 +24,15 @@ export type Choice = {
   meta?: ReactNode;
   disabled?: boolean;
   group?: string;
+  /** Use when distinct groups can have the same heading. */
+  groupId?: string;
   /** Why a disabled row is unavailable; a 12/16 line under the label. */
   reason?: string;
 };
 
 /** A titled group of rows ("Linked to this ticket", "Recent"). */
 export type ChoiceGroup = {
+  id?: string;
   heading?: string;
   choices: Choice[];
   separator?: boolean;
@@ -39,11 +42,16 @@ function groupChoices(choices: Choice[]): ChoiceGroup[] {
   const groups: ChoiceGroup[] = [];
   for (const choice of choices) {
     const previous = groups.at(-1);
-    if (previous && previous.heading === choice.group) {
+    if (
+      previous &&
+      previous.heading === choice.group &&
+      previous.id === choice.groupId
+    ) {
       previous.choices.push(choice);
     } else {
       groups.push({
         ...(choice.group && { heading: choice.group, separator: true }),
+        ...(choice.groupId && { id: choice.groupId }),
         choices: [choice],
       });
     }
@@ -79,6 +87,7 @@ export function ChoiceList({
   query: controlledQuery,
   onQueryChange,
   create,
+  canCreate,
   empty = "No matches",
   notice,
   size = "default",
@@ -97,6 +106,8 @@ export function ChoiceList({
   onQueryChange?: (query: string) => void;
   /** Offers "Create “x”" as the last row while the query matches no label. */
   create?: (query: string) => void;
+  /** Suppress creation for a name that is unavailable outside the shown choices. */
+  canCreate?: (query: string) => boolean;
   /** The empty row's words or a function of the query. Null hides the row. */
   empty?: ReactNode | ((query: string) => ReactNode);
   /** A row-sized line above the rows (a search failure, "Searching…"). */
@@ -201,15 +212,18 @@ export function ChoiceList({
         )}
         {sets.map((set, index) =>
           set.choices.length === 0 ? null : (
-            <Fragment key={set.heading ?? index}>
+            <Fragment key={set.id ?? set.heading ?? index}>
               {set.separator && index > 0 && <CommandSeparator />}
-              <CommandGroup {...(set.heading && { heading: set.heading })}>
+              <CommandGroup
+                {...(set.heading && { heading: set.heading })}
+                {...(set.id && { value: set.id })}
+              >
                 {set.choices.map(row)}
               </CommandGroup>
             </Fragment>
           ),
         )}
-        {create && typed && !exists && (
+        {create && typed && !exists && (canCreate?.(typed) ?? true) && (
           <CommandGroup forceMount>
             <CommandItem
               forceMount

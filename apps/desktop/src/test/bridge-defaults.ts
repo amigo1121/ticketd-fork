@@ -125,6 +125,8 @@ export function bridgeDefault(
     case "source_configuration_summary":
     case "list_sources": // no built-in connector unless a test supplies one
       return [];
+    case "ticket_tag_vocabulary":
+      return { groups: [], tags: [], read_only: false };
     case "search_files":
       return { names: [], homes: [], names_count: 0, work_count: 0 };
     case "record_attachment_open":

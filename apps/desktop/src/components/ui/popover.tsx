@@ -48,7 +48,8 @@ function PopoverContent({
     | "compact-list"
     | "constrained-list"
     | "status"
-    | "bar";
+    | "bar"
+    | "tag-overflow";
 }) {
   const contentRef = useClosingOverlayRef(ref);
   const boundary = useOverlayBoundary();

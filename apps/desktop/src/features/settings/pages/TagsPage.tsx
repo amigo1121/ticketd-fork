@@ -1,0 +1,312 @@
+import { useCallback, useLayoutEffect, useState } from "react";
+import { GripVertical, Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip } from "@/components/ui/tooltip";
+import { SettingsPage } from "@/features/settings/layout/SettingsPage";
+import { SettingsSection } from "@/features/settings/layout/SettingsSection";
+import {
+  SettingsList,
+  SettingsRow,
+  SettingsRowTile,
+} from "@/features/settings/layout/SettingsList";
+import { sectionMeta } from "@/features/settings/settings-sections";
+import type { TicketTagVocabulary } from "@/lib/api/ticket-tag-groups";
+import {
+  TicketTagGroupEditDialog,
+  type TicketTagGroupEdit,
+} from "@/features/settings/tags/TicketTagGroupEditDialog";
+import { AddTagPopover } from "@/features/settings/tags/AddTagPopover";
+import { TagMoveMenu } from "@/features/settings/tags/TagMoveMenu";
+import { plural } from "@/lib/format";
+import { emptyCopy } from "@/lib/empty-copy";
+import { editingBlockedReason, useWorkspaceState } from "@/lib/workspace-state";
+import {
+  ticketTagVocabularyRead,
+  useRead,
+  useWrote,
+} from "@/lib/workspace-reads";
+
+import { TagAppearancePage } from "./TagAppearancePage";
+import { TagLookMenu, TagLookMenuItems } from "./TagLookMenu";
+import { TagGroupActions } from "./TagGroupActions";
+import { useTagGroupOrganizing } from "./use-tag-group-organizing";
+import { TagChoiceIcon } from "@/features/tickets/TagChoiceIcon";
+
+export function TagsPage() {
+  const [editor, setEditor] = useState<{
+    edit: TicketTagGroupEdit;
+    opener: HTMLElement | null;
+  } | null>(null);
+  const [detail, setDetail] = useState<{
+    id: string;
+    opener: HTMLButtonElement | null;
+  }>();
+  const [returned, setReturned] = useState(false);
+  useLayoutEffect(() => {
+    if (detail && returned) detail.opener?.focus({ preventScroll: false });
+  }, [detail, returned]);
+  const workspaceBlocked = editingBlockedReason(useWorkspaceState());
+  const {
+    value: vocabulary,
+    failure,
+    status,
+    retry,
+  } = useRead(ticketTagVocabularyRead, null);
+  const wrote = useWrote();
+  const saved = useCallback(() => {
+    setEditor(null);
+    void wrote();
+  }, [wrote]);
+  const blocked =
+    workspaceBlocked ??
+    (vocabulary?.read_only ? "This workspace is read-only." : null);
+  const actionsBlocked =
+    blocked ?? (failure ? "Reload the workspace tags to make changes." : null);
+  const groups = vocabulary?.groups ?? [];
+  const organize = useTagGroupOrganizing(
+    groups,
+    actionsBlocked !== null || editor !== null,
+  );
+  const organizing = organize.pending || editor !== null;
+  const other = vocabulary?.tags.filter((tag) => tag.group_id === null) ?? [];
+  const empty = emptyCopy("ticket-tag-groups");
+  const activeTag =
+    !returned && detail && vocabulary?.tags.find(({ id }) => id === detail.id);
+  const activeGroup =
+    activeTag && vocabulary?.groups.find(({ id }) => id === activeTag.group_id);
+  function openEditor(edit: TicketTagGroupEdit, opener: HTMLElement | null) {
+    setEditor((current) => current ?? { edit, opener });
+  }
+
+  function openDetail(id: string, button: HTMLButtonElement | null) {
+    setReturned(false);
+    setDetail({ id, opener: button });
+  }
+
+  function tagList(label: string, tags: TicketTagVocabulary["tags"]) {
+    return (
+      <SettingsList role="list" aria-label={label}>
+        {tags.map((tag) => (
+          <SettingsRow
+            key={tag.id}
+            role="listitem"
+            tight={!tag.description}
+            title={tag.name}
+            {...(tag.description && { description: tag.description })}
+            trailing={
+              <>
+                <span className="settings-list-row-description">
+                  {plural(tag.usage_count, "ticket")}
+                </span>
+                {vocabulary && (
+                  <TagMoveMenu
+                    tag={tag}
+                    groups={vocabulary.groups}
+                    disabled={!!actionsBlocked || organizing}
+                    onEdit={(trigger) => openDetail(tag.id, trigger)}
+                    onMove={(destination, name, trigger) =>
+                      openEditor(
+                        { kind: "move", tag, destination, name },
+                        trigger,
+                      )
+                    }
+                  />
+                )}
+              </>
+            }
+            openLabel={`Edit ${tag.name}`}
+            onOpen={(button) => openDetail(tag.id, button)}
+            leading={
+              <SettingsRowTile>
+                <TagChoiceIcon color={tag.color} icon={tag.icon} size="tile" />
+              </SettingsRowTile>
+            }
+          />
+        ))}
+      </SettingsList>
+    );
+  }
+  return (
+    <>
+      <SettingsPage
+        {...sectionMeta("tags")}
+        hidden={!!activeTag}
+        focusTitle={!returned}
+        endSlot={
+          vocabulary &&
+          !failure && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!!actionsBlocked || organize.pending}
+              aria-disabled={editor !== null || undefined}
+              onClick={(event) =>
+                openEditor({ kind: "new-group" }, event.currentTarget)
+              }
+            >
+              <Plus data-icon="inline-start" aria-hidden />
+              New group
+            </Button>
+          )
+        }
+      >
+        {blocked && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {blocked}
+          </p>
+        )}
+        {status === "loading" && !vocabulary && !failure && (
+          <SettingsList aria-busy="true" aria-label="Loading tags">
+            <SettingsRow title={<Skeleton className="h-4 w-32" />} />
+            <SettingsRow title={<Skeleton className="h-4 w-24" />} />
+          </SettingsList>
+        )}
+        {failure && (
+          <SettingsList>
+            <SettingsRow
+              title={<span role="alert">Couldn't load tags</span>}
+              description="Your tags and groups are safe. ticketd couldn't read them just now."
+              trailing={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void retry()}
+                >
+                  Retry
+                </Button>
+              }
+            />
+          </SettingsList>
+        )}
+        {vocabulary && !failure && vocabulary.groups.length === 0 && (
+          <SettingsList>
+            <SettingsRow title={empty.title} description={empty.sentence} />
+          </SettingsList>
+        )}
+        {!failure &&
+          vocabulary?.groups.map((group, index) => {
+            const up = groups[index - 1];
+            const down = groups[index + 1];
+            const tags = vocabulary.tags.filter(
+              (tag) => tag.group_id === group.id,
+            );
+            return (
+              <SettingsSection
+                key={group.id}
+                title={group.name}
+                {...(organize.target === group.id && {
+                  className: "rounded-md ring-1 ring-ring",
+                })}
+                {...organize.dropTarget(group)}
+                actions={
+                  <>
+                    {groups.length > 1 && !actionsBlocked && (
+                      <Tooltip content={`Drag to reorder ${group.name}`}>
+                        <span
+                          aria-hidden
+                          className="inline-flex cursor-grab text-muted-foreground active:cursor-grabbing"
+                          {...organize.dragHandle(group)}
+                          draggable={!organizing}
+                        >
+                          <GripVertical size={16} />
+                        </span>
+                      </Tooltip>
+                    )}
+                    <AddTagPopover
+                      group={group}
+                      vocabulary={vocabulary}
+                      disabled={!!actionsBlocked}
+                      busy={organizing}
+                      onMove={(tag, trigger) =>
+                        openEditor(
+                          {
+                            kind: "move",
+                            tag,
+                            destination: { kind: "group", id: group.id },
+                            name: group.name,
+                          },
+                          trigger,
+                        )
+                      }
+                    />
+                    <TagGroupActions
+                      group={group}
+                      blocked={actionsBlocked}
+                      busy={organizing}
+                      canMoveUp={!!up}
+                      canMoveDown={!!down}
+                      onMoveUp={() => up && organize.move(group.id, up.id)}
+                      onMoveDown={() =>
+                        down && organize.move(group.id, down.id)
+                      }
+                      onRemove={() => void organize.remove(group)}
+                      lookItems={
+                        <TagLookMenuItems
+                          groupId={group.id}
+                          label={group.name}
+                          look={group.look}
+                          example={tags[0]}
+                          disabled={!!actionsBlocked || organizing}
+                        />
+                      }
+                    />
+                  </>
+                }
+              >
+                {tagList(group.name, tags)}
+              </SettingsSection>
+            );
+          })}
+        {vocabulary && !failure && (
+          <SettingsSection
+            title={groups.length ? "Other tags" : "Tags"}
+            actions={
+              <TagLookMenu
+                groupId={null}
+                label="Other tags"
+                look={vocabulary.other_look}
+                example={
+                  other.find((tag) => tag.color !== "neutral") ?? other[0]
+                }
+                disabled={!!actionsBlocked || organizing}
+              />
+            }
+          >
+            {other.length ? (
+              tagList("Other tags", other)
+            ) : (
+              <SettingsList role="list" aria-label="Other tags">
+                <SettingsRow
+                  role="listitem"
+                  tight
+                  title="No other tags"
+                  description="Tags you add to tickets show here."
+                />
+              </SettingsList>
+            )}
+          </SettingsSection>
+        )}
+        {editor && vocabulary && (
+          <TicketTagGroupEditDialog
+            edit={editor.edit}
+            vocabulary={vocabulary}
+            blocked={actionsBlocked}
+            opener={editor.opener}
+            onClose={() => setEditor(null)}
+            onSaved={saved}
+          />
+        )}
+      </SettingsPage>
+      {activeTag && (
+        <TagAppearancePage
+          key={activeTag.id}
+          tag={activeTag}
+          group={activeGroup ? activeGroup.name : "Other tags"}
+          blocked={actionsBlocked}
+          onBack={() => setReturned(true)}
+        />
+      )}
+    </>
+  );
+}

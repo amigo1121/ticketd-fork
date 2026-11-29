@@ -1139,7 +1139,7 @@ test("multiple tag filters count as one active dimension and clear together", as
     screen.getByRole("button", { name: "Filters, 1 active" }),
   ).toBeTruthy();
   expect(screen.getByLabelText("Active filters").textContent).toContain(
-    "Tagsbug, ui",
+    "Tagsbug and ui",
   );
   fireEvent.click(
     screen.getAllByRole("button", { name: "Clear filters" }).at(-1)!,
@@ -3072,6 +3072,73 @@ test("Select all reaches every matching ticket, beyond the listed page (list B-0
   expect(screen.getByText("51 selected")).toBeTruthy();
 });
 
+test.each(["checked tickets", "all matching tickets"])(
+  "classifies %s from the bulk Tags menu in one request",
+  async (mode) => {
+    const checked = mode === "checked tickets";
+    const changes: { references: string[]; change: unknown }[] = [];
+    const handlers = {
+      ticket_tag_vocabulary: {
+        groups: [{ id: "type", name: "Type" }],
+        tags: [
+          { id: "bug", name: "bug", group_id: "type" },
+          { id: "design", name: "design", group_id: "type" },
+        ],
+        read_only: false,
+      },
+      bulk_change: (args: (typeof changes)[number]) => {
+        changes.push(args);
+        return [];
+      },
+    };
+    if (checked) {
+      await renderBulk({
+        ...handlers,
+        find_tickets: [bulkTicket(1, { tags: ["bug"] }), bulkTicket(2)],
+      });
+      for (const reference of ["T-KQ1", "T-KQ2"]) {
+        fireEvent.click(
+          screen.getByRole("checkbox", { name: `Select ${reference}` }),
+        );
+      }
+    } else {
+      await selectAllMatching(matchingTickets(), handlers);
+    }
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    openMenu("Tags of selected tickets");
+    const group = screen.getByRole("menuitem", { name: "Type" });
+    fireEvent.keyDown(group, { key: "ArrowRight" });
+    const choice = screen.getByRole("menuitem", {
+      name: checked ? "design" : "No type",
+    });
+    choice.focus();
+    fireEvent.keyDown(choice, { key: "Enter" });
+    await act(async () => {});
+    expect(changes).toEqual([
+      expect.objectContaining({
+        references: checked
+          ? ["T-KQ1", "T-KQ2"]
+          : matchingTickets().map((ticket) => ticket.reference),
+        change: {
+          set_tag_group: {
+            group_id: "type",
+            tag_id: checked ? "design" : null,
+          },
+        },
+      }),
+    ]);
+    expect(
+      screen.getByText(
+        checked
+          ? "Set Type to design on 2 tickets"
+          : "Cleared Type on 51 tickets",
+      ),
+    ).toBeTruthy();
+  },
+);
+
 test("after Select all matching, the Status and Plan menus count every selected ticket, listed or not", async () => {
   // T-KQ51, beyond the listed page, is the one Done ticket; it and T-KQ1 are in Launch.
   const all = matchingTickets((index) => ({
@@ -4105,7 +4172,7 @@ test.each([
   ["t", "Tags", "polish", "add_tag", { tag: "polish" }],
   ["h", "Reminder", "Tomorrow", "set_reminder", {}],
 ])(
-  "focused Ticket %s key uses the existing %s mutation and Undo",
+  "focused Ticket %s key applies %s, restores focus and offers Undo",
   async (key, scope, label, command, expected) => {
     const current = bulkTicket(1, {
       reference: "T-FV1",
@@ -4153,6 +4220,10 @@ test.each([
     fireEvent.click(
       await screen.findByRole("option", { name: new RegExp(`^${label}`) }),
     );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Go anywhere" })).toBeNull();
+      expect(document.activeElement).toBe(row);
+    });
     const undo = await screen.findByRole("button", { name: "Undo" });
     expect(bridge.invoke).toHaveBeenCalledWith(
       command,
@@ -5170,16 +5241,18 @@ test.each(["All tickets", "Plan"])(
       fireEvent.click(await screen.findByRole("radio", { name: "List" }));
     }
     const row = await screen.findByRole("button", { name: /Narrow list row/ });
+    const caption = () =>
+      row.closest("li")?.querySelector(".ticket-navigator-caption");
     expect(row.closest("li")?.getAttribute("data-variant")).toBe("ledger");
     expect(within(row).getByText("T-KQ1")).toBeTruthy();
-    expect(within(row).getByText("narrow")).toBeTruthy();
-    expect(row.querySelector(".ticket-navigator-caption")).toBeNull();
+    expect(within(row).queryByText("narrow")).toBeNull();
+    expect(caption()).toBeNull();
 
     fireEvent.click(row);
     await screen.findByRole("textbox", { name: "Title" });
     expect(row.closest("li")?.getAttribute("data-variant")).toBe("navigator");
     expect(within(row).getByText("T-KQ1")).toBeTruthy();
-    expect(row.querySelector(".ticket-navigator-caption")).toBeTruthy();
+    expect(caption()).toBeTruthy();
     expect(within(row).queryByText("narrow")).toBeNull();
     expect(row.querySelector(".ticket-row-state")).toBeNull();
 
@@ -5189,6 +5262,7 @@ test.each(["All tickets", "Plan"])(
     await vi.waitFor(() =>
       expect(row.closest("li")?.getAttribute("data-variant")).toBe("ledger"),
     );
+    expect(caption()).toBeNull();
     expect(document.activeElement).toBe(row);
   },
 );
@@ -7809,7 +7883,7 @@ test.each(["All tickets", "Plan"])(
     );
     await user.keyboard("{Escape}");
     const bar = await screen.findByLabelText("Active filters");
-    expect(bar.textContent).toContain("Tagsboard, ui");
+    expect(bar.textContent).toContain("Tagsboard and ui");
     await vi.waitFor(() => {
       expect(
         screen.queryByRole("button", { name: /Other pointer row/ }),
@@ -7919,7 +7993,7 @@ test("filter drafts keep every tag and Status when keyboard selection closes a p
   await user.keyboard("{ArrowLeft}{Home}{ArrowRight}{End}{Enter}");
   const bar = await screen.findByLabelText("Active filters");
   expect(bar.textContent).toContain("StatusDuplicate");
-  expect(bar.textContent).toContain("Tagsboard, ui");
+  expect(bar.textContent).toContain("Tagsboard and ui");
   await waitFor(() => expect(screen.queryAllByRole("menu")).toHaveLength(0));
   expect(document.activeElement).toBe(trigger);
   await screen.findByText("No tickets match these filters");
@@ -11567,31 +11641,30 @@ test.each([
   "%s keeps its initial count unknown through failure and recovers to known empty",
   async (name, read) => {
     let rejectRead: ((reason: unknown) => void) | undefined;
-    let failed = false;
-    const started = vi.fn();
+    let recovered = false;
     const pending = new Promise((_, reject) => {
       rejectRead = reject;
     });
     bridge.invoke.mockImplementation((command: string, args) => {
       if (command === "workspace_info")
         return { tickets: 14, documents: 0, projects: 0, active_plans: 0 };
-      if (command === read && !failed) {
-        started();
-        return pending;
-      }
+      if (command === read && !recovered) return pending;
       return bridgeDefault(command, args);
     });
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name }));
-    const header = (await screen.findByRole("heading", { name })).closest(
-      "header",
-    )!;
+    const heading = await screen.findByRole("heading", { name });
+    const header = heading.closest("header")!;
+    await vi.waitFor(() =>
+      expect(
+        bridge.invoke.mock.calls.some(([command]) => command === read),
+      ).toBe(true),
+    );
     expect(header.querySelector('[data-slot="count"]')).toBeNull();
-    await waitFor(() => expect(started).toHaveBeenCalled());
-    failed = true;
     await act(async () => rejectRead?.(new Error("initial unavailable")));
     const retry = await screen.findByRole("button", { name: "Retry" });
     expect(header.querySelector('[data-slot="count"]')).toBeNull();
+    recovered = true;
     fireEvent.click(retry);
     await vi.waitFor(() =>
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull(),

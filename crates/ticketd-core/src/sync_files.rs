@@ -18,7 +18,7 @@ use crate::{
     DocumentRole, Error, Status, Workspace, document_links, history,
     inbox::LOCAL_PERSON,
     instructions, source,
-    sync::{RecordKind, mark_dirty},
+    sync::{RecordKind, mark_dirty, ticket_tags},
 };
 
 /// The record kinds that each have their own sync file, in an order that applies a
@@ -26,6 +26,8 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncKind {
+    TicketTagLayout,
+    TicketTagAppearance,
     Project,
     Document,
     WorkspaceInstructions,
@@ -37,7 +39,9 @@ pub enum SyncKind {
 }
 
 impl SyncKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
+        Self::TicketTagLayout,
+        Self::TicketTagAppearance,
         Self::Project,
         Self::Document,
         Self::WorkspaceInstructions,
@@ -51,6 +55,8 @@ impl SyncKind {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Project => "project",
+            Self::TicketTagLayout => "ticket_tag_layout",
+            Self::TicketTagAppearance => "ticket_tag_appearance",
             Self::Document => "document",
             Self::WorkspaceInstructions => "workspace_instructions",
             Self::Plan => "plan",
@@ -68,6 +74,8 @@ impl SyncKind {
     pub(crate) fn table(self) -> &'static str {
         match self {
             Self::Project => "projects",
+            Self::TicketTagLayout => "ticket_tag_layouts",
+            Self::TicketTagAppearance => "ticket_tag_appearances",
             Self::Document => "documents",
             Self::WorkspaceInstructions => "workspace_instructions",
             Self::Plan => "plans",
@@ -91,9 +99,10 @@ const FILE_FORMAT_WITH_PROJECT_ARCHIVE: i64 = 4;
 /// A Document file that carries a `summary`. Other Document files stay at format 1.
 const FILE_FORMAT_WITH_DOCUMENT_SUMMARY: i64 = 5;
 const FILE_FORMAT_WITH_DOCUMENT_ROLE: i64 = 6;
+const FILE_FORMAT_WITH_GROUP_VALUES: i64 = 7;
 /// The highest format this version reads. A file that says a higher number
 /// is left alone until this desktop runs a ticketd that reads it.
-const LATEST_FILE_FORMAT: i64 = FILE_FORMAT_WITH_DOCUMENT_ROLE;
+const LATEST_FILE_FORMAT: i64 = FILE_FORMAT_WITH_GROUP_VALUES;
 
 /// The records kept as sections of their ticket's file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -233,6 +242,7 @@ const TICKET: &[Field] = &[
     ),
     ("source_authority_changed_at", Type::Time, false),
 ];
+const GROUP_VALUES: &[Field] = &[(ticket_tags::GROUP_VALUES, Type::Texts, false)];
 const SOURCE_STATE_V1: &[Field] = &[
     ("source_state", Type::Choice(&["open", "closed"]), false),
     (
@@ -290,6 +300,19 @@ const DOCUMENT_WITH_SUMMARY: &[Field] = &[
     ("kept", Type::Flag, false),
     ("pinned", Type::Flag, false),
 ];
+const TICKET_TAG_APPEARANCE: &[Field] = &[
+    ("name", Type::Name, true),
+    (
+        "color",
+        Type::Choice(&[
+            "neutral", "red", "orange", "yellow", "green", "teal", "purple",
+        ]),
+        true,
+    ),
+    ("description", Type::Text, false),
+    ("icon", Type::Text, false),
+];
+
 const DOCUMENT_ROLE: &[Field] = &[("role", Type::DocumentRole, false)];
 pub(crate) const GUIDE_FIELD: &str = "guide";
 const WORKSPACE_INSTRUCTIONS: &[Field] = &[(GUIDE_FIELD, Type::Guide, false)];
@@ -329,7 +352,6 @@ fn read_guide_selection(c: &Connection) -> Result<Option<String>, Error> {
         })?,
     )
 }
-
 const PLAN: &[Field] = &[
     ("name", Type::Name, true),
     ("archived", Type::Flag, false),
@@ -410,6 +432,8 @@ fn shape(block: Block, format: i64) -> (impl Iterator<Item = &'static Field> + C
         Block::Record(SyncKind::Document) => (DOCUMENT, true),
         Block::Record(SyncKind::WorkspaceInstructions) => (WORKSPACE_INSTRUCTIONS, false),
         Block::Record(SyncKind::Plan) => (PLAN, true),
+        Block::Record(SyncKind::TicketTagLayout) => (&[] as &[Field], true),
+        Block::Record(SyncKind::TicketTagAppearance) => (TICKET_TAG_APPEARANCE, false),
         Block::Record(SyncKind::Project) => (PROJECT, false),
         Block::Record(SyncKind::AutomationAgent) => (AUTOMATION_AGENT, true),
         Block::Record(SyncKind::Automation) => (AUTOMATION, true),
@@ -435,8 +459,16 @@ fn shape(block: Block, format: i64) -> (impl Iterator<Item = &'static Field> + C
         }
         _ => &[],
     };
+    let group_values: &[Field] = match block {
+        Block::Record(SyncKind::Ticket) if format >= FILE_FORMAT_WITH_GROUP_VALUES => GROUP_VALUES,
+        _ => &[],
+    };
     (
-        fields.iter().chain(versioned_fields).chain(presentation),
+        fields
+            .iter()
+            .chain(versioned_fields)
+            .chain(presentation)
+            .chain(group_values),
         has_body,
     )
 }
@@ -560,7 +592,7 @@ fn bad(reason: impl Into<String>) -> Error {
     Error::SyncFile(reason.into())
 }
 
-fn text<'a>(fields: &'a Fields, name: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(fields: &'a Fields, name: &str) -> Option<&'a str> {
     match fields.get(name) {
         Some(SyncValue::Text(text)) => Some(text),
         _ => None,
@@ -703,6 +735,7 @@ fn check(name: &str, kind: Type, value: &SyncValue) -> Result<(), Error> {
 
 fn validate(block: Block, format: i64, id: &str, fields: &Fields) -> Result<(), Error> {
     let (mut schema, has_body) = shape(block, format);
+    let is_ticket = matches!(block, Block::Record(SyncKind::Ticket));
     let block = block.name();
     if !is_guid(id) {
         return Err(bad(format!(
@@ -711,6 +744,13 @@ fn validate(block: Block, format: i64, id: &str, fields: &Fields) -> Result<(), 
         )));
     }
     for (name, value) in fields {
+        if is_ticket
+            && format >= FILE_FORMAT_WITH_GROUP_VALUES
+            && (name == ticket_tags::GROUP_VALUES || ticket_tags::group_id(name).is_some())
+        {
+            ticket_tags::validate_choice(name, value)?;
+            continue;
+        }
         let kind = if name == "body" && has_body {
             Type::Text
         } else {
@@ -759,6 +799,14 @@ type Labels = BTreeMap<String, String>;
 fn write_block(out: &mut String, block: Block, id: &str, fields: &Fields, labels: &Labels) {
     let format = match block {
         Block::Record(SyncKind::Project) => FILE_FORMAT_WITH_PROJECT_ARCHIVE,
+        Block::Record(SyncKind::Ticket)
+            if fields.contains_key(ticket_tags::GROUP_VALUES)
+                || fields
+                    .keys()
+                    .any(|field| ticket_tags::group_id(field).is_some()) =>
+        {
+            FILE_FORMAT_WITH_GROUP_VALUES
+        }
         Block::Record(SyncKind::WorkspaceInstructions) => FILE_FORMAT_WITH_DOCUMENT_ROLE,
         Block::Record(SyncKind::Ticket) if fields.contains_key("source_provider") => {
             FILE_FORMAT_WITH_TYPED_SOURCE
@@ -782,6 +830,18 @@ fn write_block(out: &mut String, block: Block, id: &str, fields: &Fields, labels
     }
     out.push_str(&format!("id: {}\n", quote(id)));
     for (name, kind, _) in schema {
+        if *name == ticket_tags::GROUP_VALUES {
+            let values = ticket_tags::write_values(fields);
+            if values.is_empty() {
+                out.push_str("group_values: []\n");
+            } else {
+                out.push_str("group_values:\n");
+                for value in values {
+                    out.push_str(&format!("  - {}\n", quote(&value)));
+                }
+            }
+            continue;
+        }
         match fields.get(*name) {
             // Checked to be digits when the record was read.
             Some(SyncValue::Text(text)) if matches!(kind, Type::Count) => {
@@ -925,11 +985,14 @@ fn typed(
                     let Raw::Text(member) = item else {
                         return Err(invalid());
                     };
-                    members.insert(if matches!(kind, Type::Tags) {
+                    let member = if matches!(kind, Type::Tags) {
                         member.trim().to_lowercase()
                     } else {
                         member
-                    });
+                    };
+                    if !members.insert(member) && name == ticket_tags::GROUP_VALUES {
+                        return Err(bad("a group value is listed more than once"));
+                    }
                 }
                 SyncValue::Set(members)
             }
@@ -1136,6 +1199,8 @@ impl SyncRecord {
         let name = match self.kind {
             SyncKind::Ticket => format!("{} {}", field("ref"), field("title")),
             SyncKind::Document => field("title").to_owned(),
+            SyncKind::TicketTagLayout => "Ticket tag groups".into(),
+            SyncKind::TicketTagAppearance => field("name").to_owned(),
             SyncKind::WorkspaceInstructions => "Workflow guide".to_owned(),
             SyncKind::Plan
             | SyncKind::Project
@@ -1175,9 +1240,7 @@ impl SyncRecord {
                         Some(Raw::Text(name)) => SyncKind::parse(&name),
                         _ => None,
                     }
-                    .ok_or_else(|| {
-                        bad("field 'kind' must be one of project, document, workspace_instructions, plan, ticket, automation_agent, automation")
-                    })?;
+                    .ok_or_else(|| bad("field 'kind' must name a supported record kind"))?;
                     let format = match take("format") {
                         // Files from before the marker are format 1.
                         None | Some(Raw::Null) => 1,
@@ -1220,18 +1283,25 @@ impl SyncRecord {
                     if legacy_source {
                         normalize_legacy_source(&mut fields);
                     }
-                    record = Some(SyncRecord {
+                    let mut next = SyncRecord {
                         kind,
                         id,
                         fields,
                         parts: Vec::new(),
-                    });
+                    };
+                    if kind == SyncKind::Ticket && format >= FILE_FORMAT_WITH_GROUP_VALUES {
+                        ticket_tags::decode_values(&mut next)?;
+                    }
+                    record = Some(next);
                 }
             }
         }
         let mut record = record.ok_or_else(|| bad("a sync file must start with a '---' line"))?;
         record.parts.sort_by(|a, b| a.order().cmp(&b.order()));
         record.validate()?;
+        if ticket_tags::is_vocabulary(record.kind) {
+            ticket_tags::canonicalize(&mut record)?;
+        }
         Ok((record, legacy_github_id))
     }
 
@@ -1284,6 +1354,9 @@ impl SyncRecord {
             {
                 return Err(bad(format!("Activity '{}' has no brief", part.id)));
             }
+        }
+        if ticket_tags::is_vocabulary(self.kind) {
+            ticket_tags::validate(self)?;
         }
         if self.kind == SyncKind::Automation {
             crate::automations::from_file_body(text(&self.fields, "body").unwrap_or(""))?;
@@ -1472,17 +1545,23 @@ pub(crate) fn write_source(c: &Connection, record: &SyncRecord) -> Result<(), Er
 }
 
 fn read_record(c: &Connection, kind: SyncKind, id: &str) -> Result<Option<SyncRecord>, Error> {
+    if ticket_tags::is_vocabulary(kind) {
+        return ticket_tags::read(c, kind, id);
+    }
     let mut record = read_record_before_source_presentation(c, kind, id)?;
-    if let Some(record) = &mut record
-        && record.fields.contains_key("source_provider")
-    {
-        for values in rows(
-            c,
-            "SELECT provider_name, provider_icon_svg FROM external_identities WHERE ticket_id = ?1",
-            id,
-            SOURCE_PRESENTATION_NAMES,
-        )? {
-            record.fields.extend(values);
+    if let Some(record) = &mut record {
+        if record.kind == SyncKind::Ticket {
+            ticket_tags::read_ticket(c, record)?;
+        }
+        if record.fields.contains_key("source_provider") {
+            for values in rows(
+                c,
+                "SELECT provider_name, provider_icon_svg FROM external_identities WHERE ticket_id = ?1",
+                id,
+                SOURCE_PRESENTATION_NAMES,
+            )? {
+                record.fields.extend(values);
+            }
         }
     }
     Ok(record)
@@ -1508,6 +1587,7 @@ fn read_record_before_source_presentation(
         "SELECT due_at FROM ticket_reminders WHERE ticket_id = ?1 AND person = '{LOCAL_PERSON}'"
     );
     let queries: &[(&str, &[&str])] = match kind {
+        SyncKind::TicketTagLayout | SyncKind::TicketTagAppearance => return Ok(None),
         SyncKind::Project => &[(
             "SELECT name, archived FROM projects WHERE id = ?1",
             &["name", "archived"],
@@ -1615,7 +1695,9 @@ fn read_record_before_source_presentation(
         | SyncKind::Document
         | SyncKind::WorkspaceInstructions
         | SyncKind::Plan
-        | SyncKind::Ticket => {}
+        | SyncKind::Ticket
+        | SyncKind::TicketTagLayout
+        | SyncKind::TicketTagAppearance => {}
     }
     let mut parts = Vec::new();
     if kind == SyncKind::Ticket {
@@ -1874,6 +1956,9 @@ impl Apply<'_> {
                 )?;
             }
             SyncKind::Automation => crate::automations::create_arrived(c, id)?,
+            SyncKind::TicketTagLayout | SyncKind::TicketTagAppearance => {
+                return Err(bad("a vocabulary record must be applied as a whole"));
+            }
         }
         Ok(())
     }
@@ -1887,7 +1972,7 @@ impl Apply<'_> {
             let mut wanted = set(fields, field);
             if relation.target == "tags" {
                 for tag in &wanted {
-                    c.execute("INSERT OR IGNORE INTO tags (name) VALUES (?1)", [tag])?;
+                    crate::tags::ensure_name(c, tag)?;
                 }
             } else {
                 for member in std::mem::take(&mut wanted) {
@@ -2196,6 +2281,10 @@ impl Apply<'_> {
         .transpose()?;
         let (schema, _) = shape(Block::Record(record.kind), LATEST_FILE_FORMAT);
         for name in schema.map(|field| field.0).chain(["body"]) {
+            if record.kind == SyncKind::Ticket && matches!(name, "tags" | ticket_tags::GROUP_VALUES)
+            {
+                continue;
+            }
             let before = present(&current.fields, name);
             let after = present(&record.fields, name);
             if before != after {
@@ -2211,6 +2300,12 @@ impl Apply<'_> {
                     // A review decision on this device is tied to one status history row.
                     history::insert(c, &record.id, "status", from, to, None)?;
                 }
+            }
+        }
+        if record.kind == SyncKind::Ticket {
+            let assignments = ticket_tags::ticket_assignments(c, record, &mut self.missing)?;
+            if let Some(tags) = relation(record.kind, "tags") {
+                tags.replace(c, &record.id, &assignments)?;
             }
         }
         if record.kind == SyncKind::Document
@@ -2279,7 +2374,9 @@ impl Apply<'_> {
                 SyncKind::Project
                 | SyncKind::WorkspaceInstructions
                 | SyncKind::AutomationAgent
-                | SyncKind::Automation => {}
+                | SyncKind::Automation
+                | SyncKind::TicketTagLayout
+                | SyncKind::TicketTagAppearance => {}
             }
         }
         if matches!(
@@ -2329,6 +2426,9 @@ fn reindex_mentions(c: &Connection, needle: &str) -> Result<(), Error> {
 impl Workspace {
     /// The GUID of every record of a kind, including trashed ones, in a stable order.
     pub fn sync_record_ids(&self, kind: SyncKind) -> Result<Vec<String>, Error> {
+        if ticket_tags::is_vocabulary(kind) {
+            return ticket_tags::ids(&self.connection, kind);
+        }
         let mut statement = self
             .connection
             .prepare(&format!("SELECT id FROM {} ORDER BY id", kind.table()))?;
@@ -2350,7 +2450,9 @@ impl Workspace {
                 Error::NotFound(format!("Workspace instructions {id}"))
             }
             SyncKind::Plan => Error::PlanNotFound(id.to_owned()),
-            SyncKind::Ticket => Error::NotFound(id.to_owned()),
+            SyncKind::Ticket | SyncKind::TicketTagLayout | SyncKind::TicketTagAppearance => {
+                Error::NotFound(id.to_owned())
+            }
             SyncKind::AutomationAgent => Error::AutomationAgentNotFound(id.to_owned()),
             SyncKind::Automation => Error::AutomationNotFound(id.to_owned()),
         })
@@ -2392,6 +2494,14 @@ impl Workspace {
         record.validate()?;
         record.validate_agent_command_policy()?;
         crate::write_scope::run(&self.connection, |transaction| {
+            if record.kind == SyncKind::TicketTagLayout {
+                return crate::ticket_tag_moves::track_layout_write(transaction, || {
+                    ticket_tags::apply(transaction, record)
+                });
+            }
+            if ticket_tags::is_vocabulary(record.kind) {
+                return ticket_tags::apply(transaction, record);
+            }
             let mut apply = Apply {
                 c: transaction,
                 record,
@@ -2448,6 +2558,8 @@ mod tests {
 
     /// Formats 1 and 2 share the same fields after `kind`, `format` and `id`.
     const FORMAT_1: &str = "\
+ticket_tag_layout:
+ticket_tag_appearance: name color description icon
 project: name
 document: title created_at tags origin_activity trashed kept pinned
 plan: name archived spec documents
@@ -2482,7 +2594,11 @@ automation: name trashed
             "document: title summary created_at tags origin_activity trashed kept pinned\n",
             "document: title summary created_at tags origin_activity trashed kept pinned role\nworkspace_instructions: guide\n",
         );
-        assert_eq!(LATEST_FILE_FORMAT, 6);
+        let format_7 = format_6.replace(
+            "source_provider_name source_provider_icon_svg\n",
+            "source_provider_name source_provider_icon_svg group_values\n",
+        );
+        assert_eq!(LATEST_FILE_FORMAT, 7);
         for (format, expected) in [
             (1, FORMAT_1),
             (2, FORMAT_1),
@@ -2490,6 +2606,7 @@ automation: name trashed
             (4, format_4.as_str()),
             (5, format_5.as_str()),
             (6, format_6.as_str()),
+            (7, format_7.as_str()),
         ] {
             let parts = [SyncPartKind::Activity, SyncPartKind::Evidence];
             let blocks = SyncKind::ALL
@@ -2505,7 +2622,11 @@ automation: name trashed
             let mut written = String::new();
             for (label, block) in blocks {
                 let names: Vec<_> = shape(block, format).0.map(|field| field.0).collect();
-                written.push_str(&format!("{label}: {}\n", names.join(" ")));
+                if names.is_empty() {
+                    written.push_str(&format!("{label}:\n"));
+                } else {
+                    written.push_str(&format!("{label}: {}\n", names.join(" ")));
+                }
             }
             assert_eq!(written, expected, "sync file format {format}");
         }
