@@ -437,6 +437,7 @@ function SyncRow({
  * read in a row without leaving the Inbox.
  */
 export function Inbox(props: {
+  active?: boolean;
   revision: number;
   select: (reference: string | null, noteId?: string) => void;
   onBrowse: () => void;
@@ -455,10 +456,12 @@ export function Inbox(props: {
 }
 
 function InboxContent({
+  active = true,
   revision,
   select,
   selected = null,
 }: {
+  active?: boolean;
   revision: number;
   select: (reference: string | null, noteId?: string) => void;
   /** Opens the ticket list, where tickets can be followed. */
@@ -496,6 +499,15 @@ function InboxContent({
   const more = hidden.length > 0;
   const [navigationError, setNavigationError] =
     useState<FailureDescription | null>(null);
+  // Pausing the Inbox invalidates walks even if it resumes before they finish.
+  const activeVisit = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    if (!active) return;
+    activeVisit.current = Symbol();
+    return () => {
+      activeVisit.current = null;
+    };
+  }, [active]);
   const error = navigationError ?? attention.error;
   const loading = attention.loading;
   const openRun = useContext(RunNavigation);
@@ -702,35 +714,37 @@ function InboxContent({
     }
   }
   async function walk(direction: 1 | -1) {
+    const visit = activeVisit.current;
+    if (visit === null) return;
+    const isCurrentVisit = () => activeVisit.current === visit;
     const selected = triage?.selection;
     const index = selected
       ? queue.findIndex((entry) => triageId(entry) === triageId(selected))
       : -1;
     const next = queue[index < 0 ? 0 : index + direction];
-    {
-      try {
-        const fresh = (await attention.readLatest?.()) ?? attention;
-        if (next) openSelection(next, fresh);
-        else {
-          setHeld(fresh);
-          setHeldSync(sync.entries);
-          setHeldTime(liveNow);
-        }
-      } catch (reason) {
-        setNavigationError(
-          describeFailure(reason, "load the next Inbox entry"),
-        );
+    try {
+      const fresh = (await attention.readLatest?.(isCurrentVisit)) ?? attention;
+      if (!isCurrentVisit()) return;
+      if (next) openSelection(next, fresh);
+      else {
+        setHeld(fresh);
+        setHeldSync(sync.entries);
+        setHeldTime(liveNow);
       }
+    } catch (reason) {
+      if (!isCurrentVisit()) return;
+      setNavigationError(describeFailure(reason, "load the next Inbox entry"));
     }
   }
   useEffect(() => {
-    if (!triage) return;
+    if (!triage || !active) return;
     return onInboxAction((action) => {
       if (action === "next") void walk(1);
       else if (action === "previous") void walk(-1);
     });
   });
   useLayoutEffect(() => {
+    if (!active) return;
     triage?.registerWalk(walk);
     const selected = triage?.selection;
     const index = selected
@@ -744,7 +758,7 @@ function InboxContent({
     );
   });
   useEffect(() => {
-    if (!triage) return;
+    if (!triage || !active) return;
     const key = (event: KeyboardEvent) => {
       const target = event.target;
       if (
