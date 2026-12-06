@@ -206,6 +206,11 @@ pub(crate) trait Peer: Send + 'static {
 
     fn replied(&mut self, call: Self::Call, reply: &Reply, late: bool) -> Vec<EventKind>;
     fn received(&mut self, incoming: Incoming) -> (Vec<EventKind>, Option<Response>);
+    /// Requests the peer wants written after the frame it just applied: `(method, params,
+    /// call)`. Their replies come back through `replied`, as late replies (nobody waits).
+    fn follow_ups(&mut self) -> Vec<(String, Value, Self::Call)> {
+        Vec::new()
+    }
     /// Retains buffered observations before the reader announces a loss.
     fn retain_on_loss(&mut self, _events: &mut Vec<EventKind>) {}
     fn disconnected(&mut self);
@@ -433,6 +438,24 @@ impl<P: Peer> Connection<P> {
         }
     }
 
+    /// Writes requests nobody waits for; the reader applies their replies like late ones.
+    pub(crate) async fn write_follow_ups(&self, follow_ups: Vec<(String, Value, P::Call)>) {
+        for (method, params, call) in follow_ups {
+            if let Ok((id, receiver)) = self.send_request(&method, |_| Ok((params, call))).await {
+                // Nobody waits: keep it as a bounded tombstone so a late reply still
+                // reaches the peer, and an unanswered one cannot pile up.
+                drop(receiver);
+                self.state().pending.abandon(id);
+            }
+        }
+    }
+
+    /// Writes the follow-up requests the peer has queued outside a received frame.
+    pub(crate) async fn flush_follow_ups(&self) {
+        let follow_ups = self.state().peer.follow_ups();
+        self.write_follow_ups(follow_ups).await;
+    }
+
     /// Writes a request whose eventual reply is handled by the reader.
     pub(crate) async fn send_request(
         &self,
@@ -482,6 +505,7 @@ impl<P: Peer> Connection<P> {
         let response_slots = Arc::new(Semaphore::new(MAX_PENDING_RESPONSES));
         let (was_open, tail, saturation) = loop {
             let frame = read_frame(&mut stdout, MAX_FRAME_BYTES).await;
+            let follow_ups;
             let (blocked_batch, response) = {
                 let mut state = self.state();
                 let Ok(Some(frame)) = frame else {
@@ -489,6 +513,7 @@ impl<P: Peer> Connection<P> {
                     break (state.lose_connection(&mut tail), tail, None);
                 };
                 let (kinds, response) = state.apply(frame);
+                follow_ups = state.peer.follow_ups();
                 let blocked_batch = match events.try_reserve_many(kinds.len()) {
                     Ok(permits) => {
                         for (permit, kind) in permits.zip(kinds) {
@@ -544,6 +569,10 @@ impl<P: Peer> Connection<P> {
                         Some("the harness event buffer filled"),
                     );
                 }
+            }
+            if !follow_ups.is_empty() {
+                let connection = Arc::clone(&self);
+                tokio::spawn(async move { connection.write_follow_ups(follow_ups).await });
             }
             if let Some(response) = response {
                 // A full input pipe or a slow answer must leave the reader free.
@@ -664,6 +693,39 @@ mod tests {
         }
 
         fn disconnected(&mut self) {}
+    }
+
+    #[tokio::test]
+    async fn unanswered_follow_ups_stay_bounded_and_a_late_reply_still_resolves() {
+        let (mut peer, io) = crate::scripted::pipes();
+        let (connection, _events, _) = Connection::start(
+            io,
+            EchoPeer,
+            RuntimeGeneration(1),
+            Options {
+                harness: &ticketd_core::harnesses::CLAUDE_CODE,
+                include_version: false,
+                reply_timeout: Duration::from_secs(5),
+            },
+        );
+        let many = MAX_TOMBSTONES * 2;
+        let follow_ups = (0..many)
+            .map(|_| ("example/list".to_owned(), json!({}), ()))
+            .collect();
+        connection.write_follow_ups(follow_ups).await;
+        for _ in 0..many {
+            peer.written().await;
+        }
+        {
+            let state = connection.state();
+            assert!(state.pending.waiting.is_empty());
+            assert_eq!(state.pending.tombstones.len(), MAX_TOMBSTONES);
+        }
+        // The newest is still remembered: its reply is late evidence, not unknown.
+        assert!(matches!(
+            connection.state().pending.resolve(&json!(many as u64)),
+            Resolved::Late(())
+        ));
     }
 
     #[tokio::test]

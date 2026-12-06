@@ -41,6 +41,7 @@ pub enum Written {
     Submit(Submission),
     Respond(InteractionResponse),
     Interrupt(InterruptRequest),
+    StopTask(crate::StopBackgroundTaskRequest),
     Setting(SettingChange),
     Close(RuntimeGeneration),
 }
@@ -69,7 +70,9 @@ struct State {
     submit_write_holds: VecDeque<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     prompt_refusal_holds: VecDeque<(oneshot::Sender<Refusal>, oneshot::Receiver<()>)>,
     interrupt_outcomes: VecDeque<InterruptOutcome>,
+    stop_task_outcomes: VecDeque<crate::StopBackgroundTaskOutcome>,
     child_interrupt_holds: VecDeque<oneshot::Receiver<()>>,
+    stop_task_holds: VecDeque<oneshot::Receiver<()>>,
     close_outcome: CloseOutcome,
     close_holds: VecDeque<oneshot::Receiver<()>>,
     opens: Vec<OpenRequest>,
@@ -142,7 +145,9 @@ impl FakeAdapter {
                 submit_write_holds: VecDeque::new(),
                 prompt_refusal_holds: VecDeque::new(),
                 interrupt_outcomes: VecDeque::new(),
+                stop_task_outcomes: VecDeque::new(),
                 child_interrupt_holds: VecDeque::new(),
+                stop_task_holds: VecDeque::new(),
                 close_outcome: CloseOutcome::Confirmed { exit_code: Some(0) },
                 close_holds: VecDeque::new(),
                 opens: Vec::new(),
@@ -297,6 +302,11 @@ impl FakeAdapter {
 
     /// Scripts the outcome of the next interrupt that reaches the harness. Unscripted
     /// interrupts are acknowledged. No `TurnEnded` is emitted automatically.
+    /// The next `stop_background_task` answers `outcome` (otherwise `Asked`).
+    pub fn script_stop_task(&self, outcome: crate::StopBackgroundTaskOutcome) {
+        self.state().stop_task_outcomes.push_back(outcome);
+    }
+
     pub fn script_interrupt(&self, outcome: InterruptOutcome) {
         self.state().interrupt_outcomes.push_back(outcome);
     }
@@ -309,6 +319,13 @@ impl FakeAdapter {
     pub fn hold_next_close(&self) -> oneshot::Sender<()> {
         let (sender, receiver) = oneshot::channel();
         self.state().close_holds.push_back(receiver);
+        sender
+    }
+
+    /// The next `stop_background_task` is written, then waits for the sender before it answers.
+    pub fn hold_next_stop_task(&self) -> oneshot::Sender<()> {
+        let (sender, receiver) = oneshot::channel();
+        self.state().stop_task_holds.push_back(receiver);
         sender
     }
 
@@ -681,6 +698,41 @@ impl HarnessRuntime for FakeRuntime {
             .interrupt_outcomes
             .pop_front()
             .unwrap_or(InterruptOutcome::Acknowledged)
+    }
+
+    async fn stop_sub_agent(
+        &self,
+        request: crate::StopSubAgentRequest,
+    ) -> crate::StopSubAgentOutcome {
+        let mut state = self.fake.state();
+        match state.live_for(self.generation, request.generation) {
+            Ok(_) => crate::StopSubAgentOutcome::Asked,
+            Err(_) => crate::StopSubAgentOutcome::NotRunning,
+        }
+    }
+
+    async fn stop_background_task(
+        &self,
+        request: crate::StopBackgroundTaskRequest,
+    ) -> crate::StopBackgroundTaskOutcome {
+        let (hold, outcome) = {
+            let mut state = self.fake.state();
+            if let Err(refusal) = state.live_for(self.generation, request.generation) {
+                return crate::StopBackgroundTaskOutcome::NotSent(refusal);
+            }
+            state.written.push(Written::StopTask(request));
+            (
+                state.stop_task_holds.pop_front(),
+                state
+                    .stop_task_outcomes
+                    .pop_front()
+                    .unwrap_or(crate::StopBackgroundTaskOutcome::Asked),
+            )
+        };
+        if let Some(hold) = hold {
+            let _ = hold.await;
+        }
+        outcome
     }
 
     async fn interrupt_sub_agents(&self, _generation: RuntimeGeneration) {

@@ -771,13 +771,19 @@ function mergeResponses(first: ViewResponse, next: ViewResponse): ViewResponse {
  * items they arrived in. `running` is what a step still running reads as: running,
  * or Not finished once its turn ended, or Not confirmed after an unconfirmed stop.
  */
-function rowsOf(members: TranscriptItem[], running: Step["state"]) {
+function rowsOf(
+  members: TranscriptItem[],
+  running: Step["state"],
+  launched: ReadonlySet<string> = new Set(),
+) {
   const rows: (TurnRow | DraftResponse)[] = [];
   const all: Step[] = [];
   // What the turn's records row says: the host's net list, from the turn's last
   // records item (it holds the whole turn's).
   let net: RecordChange[] | undefined;
   let steps: ViewStep[] = [];
+  // The last step pushed started a background task.
+  let sealed = false;
   // One line for every warning, where the first one came.
   let warnings: Extract<TurnRow, { kind: "warnings" }> | undefined;
   const flush = () => {
@@ -798,6 +804,11 @@ function rowsOf(members: TranscriptItem[], running: Step["state"]) {
         all.push(step);
         const key = `${item.id}:${index}`;
         const view = { ...step, sourceKeys: [key], toolId: item.id };
+        // The step that started a background task keeps its own row, and its badge.
+        // ... and nothing merges into it afterwards.
+        const launching = index === 0 && launched.has(item.id);
+        if (launching || sealed) flush();
+        sealed = launching;
         if (step.decision) {
           // A step the person decided about stands alone, so its tooltip is its own.
           flush();
@@ -904,10 +915,13 @@ export function workedFor(
 export function turns(
   items: TranscriptItem[],
   chat: Pick<ChatState, "activity" | "problem"> &
-    Partial<Pick<ChatState, "turn_running">>,
+    Partial<Pick<ChatState, "turn_running" | "background_tasks">>,
   now = Date.now(),
   agent?: SubAgentWords,
 ): TranscriptPart[] {
+  const launched = new Set<string>();
+  for (const task of chat.background_tasks ?? [])
+    if (task.tool_id) launched.add(task.tool_id);
   const timings = new Map<string, ItemOf<"turn">>();
   for (const item of items)
     if (item.kind === "turn") timings.set(item.turn_id, item);
@@ -991,6 +1005,7 @@ export function turns(
       // Only an unconfirmed stop is measured against now.
       now: unconfirmed ? now : undefined,
       agent,
+      launched,
     };
     // A turn the person did not start has a line where the message would be.
     const origin = !part.steer ? timing?.origin : undefined;
@@ -1010,6 +1025,7 @@ export function turns(
     const { rows, steps, net } = rowsOf(
       part.members,
       !active ? "not_finished" : unconfirmedStop ? "unknown" : "running",
+      launched,
     );
     const marker = lastOf(
       part.members,
@@ -1121,6 +1137,7 @@ type TurnInputs = {
   until: string | undefined;
   now: number | undefined;
   agent: SubAgentWords | undefined;
+  launched: ReadonlySet<string>;
 };
 
 const sameInputs = (a: TurnInputs, b: TurnInputs) =>
@@ -1132,6 +1149,8 @@ const sameInputs = (a: TurnInputs, b: TurnInputs) =>
   a.until === b.until &&
   a.now === b.now &&
   a.agent === b.agent &&
+  a.launched.size === b.launched.size &&
+  [...a.launched].every((id) => b.launched.has(id)) &&
   a.members.length === b.members.length &&
   a.members.every((item, index) => item === b.members[index]);
 
@@ -1275,15 +1294,35 @@ export const runningAgents = (chat: Pick<ChatState, "sub_agents">) =>
 
 /**
  * What Stop in the composer says it stops: "Stop 2 sub-agents" while only they
- * run, "Stop the turn and 2 sub-agents" while both do, else "Stop".
+ * run, "Stop the turn and 2 sub-agents" while both do, else "Stop". Running
+ * background tasks join the list; where the harness cannot stop one alone
+ * (Antigravity) a Stop with no turn running says it ends the harness too.
  */
 export function stopWords(
-  chat: Pick<ChatState, "activity" | "turn_running" | "sub_agents">,
+  chat: Pick<ChatState, "activity" | "turn_running" | "sub_agents"> &
+    Partial<Pick<ChatState, "background_tasks">> & {
+      harness?: Pick<ChatState["harness"], "name">;
+    },
 ) {
-  const n = runningAgents(chat);
-  if (n === 0) return "Stop";
-  const agents = `${n} ${n === 1 ? "sub-agent" : "sub-agents"}`;
-  return turnRuns(chat) ? `Stop the turn and ${agents}` : `Stop ${agents}`;
+  const agents = runningAgents(chat);
+  const tasks = (chat.background_tasks ?? []).filter(
+    (task) => task.state === "running",
+  );
+  if (agents === 0 && tasks.length === 0) return "Stop";
+  const list = [
+    ...(agents > 0
+      ? [`${agents} ${agents === 1 ? "sub-agent" : "sub-agents"}`]
+      : []),
+    ...(tasks.length > 0
+      ? [`${tasks.length} background ${tasks.length === 1 ? "task" : "tasks"}`]
+      : []),
+  ].join(" and ");
+  if (turnRuns(chat)) return `Stop the turn and ${list}`;
+  return tasks.length > 0 &&
+    !tasks.some((task) => task.stoppable) &&
+    chat.harness
+    ? `Stop ${chat.harness.name} and its ${list}`
+    : `Stop ${list}`;
 }
 
 /**

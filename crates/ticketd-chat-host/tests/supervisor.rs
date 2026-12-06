@@ -157,6 +157,21 @@ impl Fixture {
             .items
     }
 
+    /// Waits (bounded) until the journal has written the context record: it is applied on
+    /// another thread, so a fixed sleep after an event proves nothing.
+    async fn wait_for_context_record(&self) {
+        for _ in 0..500 {
+            let written = self.items().iter().any(
+                |item| matches!(item, ChatItem::Tool(tool) if tool.name == CONTEXT_RECORD_NAME),
+            );
+            if written {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the context record was never written");
+    }
+
     fn message(&self, id: &str) -> ChatMessage {
         self.items()
             .into_iter()
@@ -4859,14 +4874,20 @@ async fn a_linked_edit_during_open_holds_link_context_but_sends_the_first_turns_
     })
     .await;
     assert_eq!(f.message(&first.id).text, "first");
-    let step = f
-        .items()
-        .into_iter()
-        .find_map(|item| match item {
+    // The journal writes the turn's end on its own thread: wait for the record to land
+    // instead of guessing how long that takes.
+    let mut step = None;
+    for _ in 0..500 {
+        step = f.items().into_iter().find_map(|item| match item {
             ChatItem::Tool(tool) if tool.name == CONTEXT_RECORD_NAME => Some(tool),
             _ => None,
-        })
-        .unwrap();
+        });
+        if step.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let step = step.unwrap();
     assert!(step.input.is_empty());
     assert_eq!(
         step.output.as_deref(),
@@ -6728,13 +6749,19 @@ async fn an_idle_pick_that_cannot_be_saved_is_refused() {
     let picked = f
         .host
         .change_setting(&f.chat.id, SettingKey::Permission, "ask")
-        .await
-        .unwrap();
+        .await;
 
-    assert!(matches!(
-        picked,
-        SettingChangeState::Done(SettingOutcome::Refused { .. })
-    ));
+    // The journal refuses the save either when the pick is recorded (a refusal) or, when
+    // it was busy at that moment, while the pick waits for admission (a storage error).
+    // Either way the pick is not applied and the problem is shown.
+    assert!(
+        matches!(
+            picked,
+            Ok(SettingChangeState::Done(SettingOutcome::Refused { .. }))
+                | Err(HostError::StorageFailed(_))
+        ),
+        "{picked:?}"
+    );
     let live = f.live().await;
     assert!(matches!(
         live.problem,
@@ -8281,6 +8308,7 @@ async fn agent_unlink_syncs_live_link_context_so_later_ui_relink_reinjects() {
     })
     .await;
     f.emit(turn_ended(turn_1(), TurnOutcome::Completed)).await;
+    f.wait_for_context_record().await;
 
     // 2. Agent unlinks T-1 via CLI and notifies views (`Command::Changed`), staying quiet.
     {
@@ -8936,4 +8964,520 @@ async fn direct_sub_agent_input_is_blocked_after_another_chats_storage_failure()
     })
     .await;
     assert!(f.host.recover_storage(&second.id).await.is_ok());
+}
+
+// ----------------------------------------------------------------------
+// Background tasks: Monitoring, Done, Send, cascades and the lost-contact note
+// ----------------------------------------------------------------------
+
+mod background {
+    use super::*;
+    use ticketd_chat_host::attention::{self, Facts, Rank, Status};
+    use ticketd_chat_host::{
+        BackgroundTaskEnd, BackgroundTaskKind, BackgroundTaskOutcome, BackgroundTaskStart,
+        BackgroundTaskStopper as Who, BackgroundTasksSnapshot, NativeBackgroundTaskId,
+        NativeSubAgentId, StopBackgroundTaskOutcome,
+    };
+    use ticketd_core::{BackgroundTaskState, BackgroundTaskStopper, ChatMessageNoteKind};
+
+    fn start(task: &str, kind: BackgroundTaskKind, owner: Option<&str>) -> BackgroundTaskStart {
+        BackgroundTaskStart {
+            task: NativeBackgroundTaskId::new(task),
+            run: None,
+            kind,
+            owner: owner.map(NativeSubAgentId::new),
+            tool: None,
+            title: Some(format!("title of {task}")),
+            command: None,
+            output_file: None,
+        }
+    }
+
+    fn end(task: &str, outcome: BackgroundTaskOutcome) -> EventKind {
+        EventKind::BackgroundTaskEnded(BackgroundTaskEnd {
+            task: NativeBackgroundTaskId::new(task),
+            run: None,
+            outcome,
+            summary: None,
+            exit_code: None,
+            detail: None,
+            output_file: None,
+        })
+    }
+
+    async fn status(f: &Fixture) -> Status {
+        let (view, _) = f.host.attach(&f.chat.id).await.unwrap();
+        let last_turn = view
+            .snapshot
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                ChatItem::Turn(turn) => Some(turn),
+                _ => None,
+            });
+        let activity = match view.live.activity {
+            Activity::Idle => "idle",
+            Activity::Working => "working",
+            Activity::WaitingForYou => "waiting",
+        };
+        attention::status(&Facts {
+            asking: &[],
+            chat: &view.snapshot.chat,
+            harness: "Codex",
+            live: &view.live,
+            last_turn,
+            uncertain: None,
+            problem: None,
+            failure: None,
+            activity,
+            opening: false,
+            first_change: None,
+            files_changed: None,
+            last_response: None,
+            stopped_sub_agents: None,
+            background_tasks: &view.snapshot.background_tasks,
+        })
+    }
+
+    fn task(f: &Fixture, native: &str) -> ticketd_core::ChatBackgroundTask {
+        f.core()
+            .chat_background_task(&f.chat.id, native)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn stops(f: &Fixture) -> Vec<String> {
+        f.fake
+            .written()
+            .into_iter()
+            .filter_map(|written| match written {
+                Written::StopTask(request) => Some(request.task.0),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn closed(f: &Fixture) -> bool {
+        f.fake
+            .written()
+            .iter()
+            .any(|written| matches!(written, Written::Close(_)))
+    }
+
+    /// A finished turn with a task running on a Codex-like harness.
+    async fn running(kinds: &[(&str, BackgroundTaskKind)]) -> Fixture {
+        let f = Fixture::new(FakeAdapter::codex());
+        f.send("first").await;
+        for (task, kind) in kinds {
+            f.emit(EventKind::BackgroundTaskStarted(start(task, *kind, None)))
+                .await;
+        }
+        f.emit(turn_ended(turn_1(), TurnOutcome::Completed)).await;
+        f
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_finite_task_after_a_clean_turn_is_monitoring_until_it_settles_then_done() {
+        let f = running(&[("sh", BackgroundTaskKind::Command)]).await;
+        let monitoring = status(&f).await;
+        assert_eq!(
+            (monitoring.rank, monitoring.word.as_str()),
+            (Rank::Monitoring, "Monitoring")
+        );
+        assert_eq!(monitoring.detail.as_deref(), Some("1 background task"));
+        // Never working: Send goes out as a new turn and is not queued behind the task.
+        let live = f.live().await;
+        assert_eq!(live.activity, Activity::Idle);
+        assert_eq!(live.background_tasks, 1);
+
+        f.emit(end("sh", BackgroundTaskOutcome::Completed)).await;
+        assert_eq!(status(&f).await.rank, Rank::Done);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn send_is_not_held_back_while_monitoring() {
+        let f = running(&[("sh", BackgroundTaskKind::Command)]).await;
+        f.send("another thing").await;
+        assert_eq!(f.submits().len(), 2, "{:?}", f.queued());
+        assert!(f.queued().is_empty());
+        // A turn is working again: Working outranks Monitoring.
+        assert_eq!(status(&f).await.rank, Rank::Working);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_monitor_or_daemon_never_holds_done_and_is_only_counted() {
+        let f = running(&[
+            ("watch", BackgroundTaskKind::Monitor),
+            ("srv", BackgroundTaskKind::Daemon),
+        ])
+        .await;
+        let done = status(&f).await;
+        assert_eq!(done.rank, Rank::Done);
+        assert_eq!(done.quiet_tasks, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_turn_outranks_monitoring_and_a_failed_task_does_not_fail_the_chat() {
+        let f = Fixture::new(FakeAdapter::codex());
+        f.send("first").await;
+        f.emit(EventKind::BackgroundTaskStarted(start(
+            "sh",
+            BackgroundTaskKind::Command,
+            None,
+        )))
+        .await;
+        f.emit(turn_ended(
+            turn_1(),
+            TurnOutcome::Failed(Problem {
+                kind: ProblemKind::QuotaExhausted,
+                message: "limit".to_owned(),
+                detail: None,
+                resets_at: None,
+            }),
+        ))
+        .await;
+        assert_eq!(status(&f).await.rank, Rank::Failed);
+
+        let g = running(&[("sh", BackgroundTaskKind::Command)]).await;
+        g.emit(end("sh", BackgroundTaskOutcome::Failed)).await;
+        let done = status(&g).await;
+        assert_eq!(done.rank, Rank::Done);
+        assert_eq!(done.detail.as_deref(), Some("1 background task failed"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_with_only_stoppable_tasks_asks_each_and_keeps_the_harness() {
+        let f = running(&[
+            ("a", BackgroundTaskKind::Command),
+            ("b", BackgroundTaskKind::Monitor),
+        ])
+        .await;
+        f.host.stop(&f.chat.id).await.unwrap();
+        settle().await;
+        assert_eq!(stops(&f), ["a", "b"]);
+        assert!(!closed(&f));
+        f.emit(end("a", BackgroundTaskOutcome::Stopped(Who::Harness)))
+            .await;
+        assert_eq!(
+            task(&f, "a").stopped_by,
+            Some(BackgroundTaskStopper::Person)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_during_a_turn_also_stops_the_stoppable_tasks() {
+        let f = Fixture::new(FakeAdapter::codex());
+        f.send("first").await;
+        f.emit(EventKind::BackgroundTaskStarted(start(
+            "a",
+            BackgroundTaskKind::Command,
+            None,
+        )))
+        .await;
+        f.host.stop(&f.chat.id).await.unwrap();
+        settle().await;
+        assert!(
+            f.fake
+                .written()
+                .iter()
+                .any(|written| matches!(written, Written::Interrupt(_)))
+        );
+        assert_eq!(stops(&f), ["a"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_task_stop_during_a_turn_is_asked_again_by_the_next_stop() {
+        let f = Fixture::new(FakeAdapter::codex());
+        f.send("first").await;
+        f.emit(EventKind::BackgroundTaskStarted(start(
+            "a",
+            BackgroundTaskKind::Command,
+            None,
+        )))
+        .await;
+        f.fake.script_stop_task(StopBackgroundTaskOutcome::Refused {
+            reason: "no".to_owned(),
+        });
+        f.host.stop(&f.chat.id).await.unwrap();
+        settle().await;
+        assert_eq!(stops(&f), ["a"]);
+        f.emit(turn_ended(turn_1(), TurnOutcome::Interrupted)).await;
+        settle().await;
+        // The refused task is not left marked as asked: Stop on the quiet Chat asks again.
+        f.host.stop(&f.chat.id).await.unwrap();
+        settle().await;
+        assert_eq!(stops(&f), ["a", "a"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_promoted_as_an_interrupted_turn_ends_is_stopped_by_chat_stop() {
+        let f = Fixture::new(FakeAdapter::codex());
+        f.send("first").await;
+        f.host.stop(&f.chat.id).await.unwrap();
+        settle().await;
+        assert!(stops(&f).is_empty());
+        // The turn's end promotes what it left running, said before the end itself.
+        f.emit(EventKind::BackgroundTaskStarted(start(
+            "b",
+            BackgroundTaskKind::Command,
+            None,
+        )))
+        .await;
+        f.emit(turn_ended(turn_1(), TurnOutcome::Interrupted)).await;
+        settle().await;
+        assert_eq!(stops(&f), ["b"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_promoted_as_the_turn_ends_during_shutdown_is_stopped_before_the_harness_closes()
+    {
+        let f = Fixture::new(FakeAdapter::codex());
+        f.send("first").await;
+        let quitting = f.host.quit();
+        let promoting = async {
+            settle().await;
+            f.emit(EventKind::BackgroundTaskStarted(start(
+                "b",
+                BackgroundTaskKind::Command,
+                None,
+            )))
+            .await;
+            f.emit(turn_ended(turn_1(), TurnOutcome::Interrupted)).await;
+        };
+        tokio::join!(quitting, promoting);
+        settle().await;
+        assert_eq!(stops(&f), ["b"]);
+        let written = f.fake.written();
+        let stopped = written
+            .iter()
+            .position(|written| matches!(written, Written::StopTask(_)))
+            .unwrap();
+        let closed = written
+            .iter()
+            .position(|written| matches!(written, Written::Close(_)))
+            .unwrap();
+        assert!(stopped < closed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_closes_the_harness_when_a_task_cannot_be_stopped_alone() {
+        let antigravity = FakeAdapter::new(
+            &ticketd_core::harnesses::ANTIGRAVITY,
+            Capabilities {
+                steering: Capability::Unknown {
+                    reason: "fake".to_owned(),
+                },
+            },
+        );
+        let f = Fixture::new(antigravity);
+        f.send("first").await;
+        f.emit(EventKind::BackgroundTaskStarted(start(
+            "a",
+            BackgroundTaskKind::Command,
+            None,
+        )))
+        .await;
+        f.emit(turn_ended(turn_1(), TurnOutcome::Completed)).await;
+        f.host.stop(&f.chat.id).await.unwrap();
+        settle().await;
+        assert!(stops(&f).is_empty());
+        assert!(closed(&f));
+        let stored = task(&f, "a");
+        assert_eq!(stored.state, BackgroundTaskState::Stopped);
+        assert_eq!(stored.stopped_by, Some(BackgroundTaskStopper::Person));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn trash_and_quit_stop_leftover_tasks_by_ticketd_before_closing() {
+        let f = running(&[("a", BackgroundTaskKind::Command)]).await;
+        f.host.trash(&f.chat.id).await.unwrap();
+        settle().await;
+        assert_eq!(stops(&f), ["a"]);
+        let stored = task(&f, "a");
+        assert_eq!(stored.state, BackgroundTaskState::Stopped);
+        assert_eq!(stored.stopped_by, Some(BackgroundTaskStopper::Ticketd));
+        assert_eq!(stored.stop_reason.as_deref(), Some("trashed"));
+
+        let g = running(&[("a", BackgroundTaskKind::Command)]).await;
+        g.host.quit().await;
+        settle().await;
+        let stored = task(&g, "a");
+        assert_eq!(stored.state, BackgroundTaskState::Stopped);
+        assert_eq!(stored.stop_reason.as_deref(), Some("quit"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unattended_run_ending_stops_leftover_tasks() {
+        let f = Fixture::new(FakeAdapter::codex());
+        f.host.stop_all(StopReason::RunEnded).await;
+        // Nothing runs yet: the same path for a running Chat is Trash/Quit above.
+        let g = running(&[("a", BackgroundTaskKind::Command)]).await;
+        g.host.stop_all(StopReason::RunEnded).await;
+        settle().await;
+        assert_eq!(task(&g, "a").stop_reason.as_deref(), Some("run_ended"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_snapshot_settles_what_it_stops_listing_only_after_the_grace_window() {
+        let f = running(&[
+            ("a", BackgroundTaskKind::Command),
+            ("b", BackgroundTaskKind::Command),
+        ])
+        .await;
+        f.emit(EventKind::BackgroundTasksSnapshot(
+            BackgroundTasksSnapshot {
+                running: vec![start("b", BackgroundTaskKind::Command, None)],
+            },
+        ))
+        .await;
+        assert_eq!(task(&f, "a").state, BackgroundTaskState::Running);
+        // Its own end arrives inside the window and keeps its real outcome.
+        f.emit(end("a", BackgroundTaskOutcome::Failed)).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(task(&f, "a").state, BackgroundTaskState::Failed);
+        // Absent from the snapshot for the whole window and never ended: settled.
+        f.emit(EventKind::BackgroundTasksSnapshot(
+            BackgroundTasksSnapshot {
+                running: Vec::new(),
+            },
+        ))
+        .await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(task(&f, "b").state, BackgroundTaskState::Completed);
+        // A snapshot may add one never seen.
+        f.emit(EventKind::BackgroundTasksSnapshot(
+            BackgroundTasksSnapshot {
+                running: vec![start("c", BackgroundTaskKind::Workflow, None)],
+            },
+        ))
+        .await;
+        assert_eq!(task(&f, "c").state, BackgroundTaskState::Running);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_snapshot_does_not_revive_a_task_that_already_ended() {
+        let f = running(&[("a", BackgroundTaskKind::Command)]).await;
+        f.emit(end("a", BackgroundTaskOutcome::Failed)).await;
+        // An in-flight list reply, taken before the end, still names it.
+        f.emit(EventKind::BackgroundTasksSnapshot(
+            BackgroundTasksSnapshot {
+                running: vec![start("a", BackgroundTaskKind::Command, None)],
+            },
+        ))
+        .await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(task(&f, "a").state, BackgroundTaskState::Failed);
+        assert_eq!(f.live().await.background_tasks, 0);
+        // The harness really starting it again (a started frame) still runs it.
+        f.emit(EventKind::BackgroundTaskStarted(start(
+            "a",
+            BackgroundTaskKind::Command,
+            None,
+        )))
+        .await;
+        assert_eq!(task(&f, "a").state, BackgroundTaskState::Running);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_frame_of_an_older_run_cannot_change_a_newer_one() {
+        let f = Fixture::new(FakeAdapter::codex());
+        f.send("first").await;
+        let mut first = start("a", BackgroundTaskKind::Command, None);
+        first.run = Some("r1".to_owned());
+        f.emit(EventKind::BackgroundTaskStarted(first.clone()))
+            .await;
+        f.emit(end("a", BackgroundTaskOutcome::Completed)).await;
+        let mut second = first;
+        second.run = Some("r2".to_owned());
+        f.emit(EventKind::BackgroundTaskStarted(second)).await;
+        assert_eq!(task(&f, "a").state, BackgroundTaskState::Running);
+        // A late end of run r1 is dropped.
+        f.emit(EventKind::BackgroundTaskEnded(BackgroundTaskEnd {
+            task: NativeBackgroundTaskId::new("a"),
+            run: Some("r1".to_owned()),
+            outcome: BackgroundTaskOutcome::Failed,
+            summary: None,
+            exit_code: None,
+            detail: None,
+            output_file: None,
+        }))
+        .await;
+        assert_eq!(task(&f, "a").state, BackgroundTaskState::Running);
+        assert_eq!(f.live().await.background_tasks, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn output_is_kept_in_order_and_bounded() {
+        let f = running(&[("a", BackgroundTaskKind::Command)]).await;
+        for text in ["one\n", "two\n"] {
+            f.emit(EventKind::BackgroundTaskOutputDelta(
+                ticketd_chat_host::BackgroundTaskOutputDelta {
+                    task: NativeBackgroundTaskId::new("a"),
+                    run: None,
+                    text: text.to_owned(),
+                },
+            ))
+            .await;
+        }
+        tokio::time::sleep(TEXT_CHECKPOINT_INTERVAL * 2).await;
+        assert_eq!(task(&f, "a").output_preview, "one\ntwo\n");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tasks_left_running_by_a_lost_process_are_told_with_the_next_message_and_repeat_on_resend()
+     {
+        let f = running(&[("a", BackgroundTaskKind::Command)]).await;
+        f.fake.lose_process().await;
+        settle().await;
+        assert_eq!(task(&f, "a").state, BackgroundTaskState::Lost);
+
+        let message = f.send("are you there?").await;
+        let stored = f.message(&message.id);
+        let note = stored.note.expect("the message carries a note");
+        assert_eq!(note.kind, ChatMessageNoteKind::LostBackgroundTasks);
+        assert_eq!(note.background_tasks, ["a"]);
+        assert!(note.text.contains("title of a"), "{}", note.text);
+        let sent = f.submits();
+        assert!(
+            sent.last().unwrap().text.contains(&note.text),
+            "{:?}",
+            sent.last()
+        );
+        assert!(
+            f.core()
+                .chat_background_restart_notice(&f.chat.id)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_one_sub_agent_stops_the_stoppable_tasks_it_owns_and_no_others() {
+        let f = Fixture::new(FakeAdapter::codex());
+        f.send("first").await;
+        f.emit(EventKind::SubAgentStarted(
+            ticketd_chat_host::SubAgentStart {
+                sub_agent: NativeSubAgentId::new("child"),
+                run: None,
+                parent: None,
+                tool: None,
+                started_by_person: false,
+                background: true,
+                native: serde_json::json!({"description": "Slow check"}),
+            },
+        ))
+        .await;
+        for (task, owner) in [("mine", Some("child")), ("main", None)] {
+            f.emit(EventKind::BackgroundTaskStarted(start(
+                task,
+                BackgroundTaskKind::Command,
+                owner,
+            )))
+            .await;
+        }
+        f.host.stop_sub_agent(&f.chat.id, "child").await.unwrap();
+        settle().await;
+        assert_eq!(stops(&f), ["mine"]);
+    }
 }

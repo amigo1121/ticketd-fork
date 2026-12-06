@@ -5500,10 +5500,12 @@ name = "ticketd-desktop"
 version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "getrandom 0.4.3",
  "gtk",
  "hex",
  "httparse",
+ "libc",
  "percent-encoding",
  "rusqlite",
  "semver",

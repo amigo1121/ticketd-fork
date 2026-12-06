@@ -34,6 +34,7 @@ use crate::{
     SubAgentStopper, Submission, SubmissionId, TurnOutcome,
 };
 
+use super::background::{Advance, Executes};
 use super::brain::{
     BrainChildOutcome, BrainDelta, BrainObserver, PollMode, TRIGGER_TOOLS, default_brain_root,
 };
@@ -761,6 +762,9 @@ struct Session {
     /// `ask_question` calls already suppressed, kept across Prompts so Turn 2's completion
     /// update is ignored even when it omits `name`.
     question_tools: HashSet<acp::ToolCallId>,
+    /// `execute` calls that may be, or are, background tasks. Unlike a Prompt's tools they
+    /// outlive it: a backgrounded command goes on reporting after the Prompt replies.
+    executes: Executes,
 }
 
 impl Session {
@@ -982,18 +986,34 @@ impl Session {
             _ => {}
         }
         if self.prompt.is_none() {
-            // A pending `ask_question` can finish between prompts; retire its tracked ID so a
-            // later ordinary tool call reusing that ID is never swallowed.
-            if let acp::SessionUpdate::ToolCallUpdate(update) = update
-                && child_of(&update.tool_call_id).is_none()
-                && matches!(
+            let mut events = Vec::new();
+            if let acp::SessionUpdate::ToolCallUpdate(update) = update {
+                // A pending `ask_question` can finish between prompts; retire its tracked ID so
+                // a later ordinary tool call reusing that ID is never swallowed.
+                if child_of(&update.tool_call_id).is_none()
+                    && matches!(
+                        update.fields.status,
+                        Some(acp::ToolCallStatus::Completed | acp::ToolCallStatus::Failed)
+                    )
+                {
+                    self.question_tools.remove(&update.tool_call_id);
+                }
+                // A backgrounded command reports between prompts. This says nothing of a
+                // turn, so it opens none: the events are the task's alone.
+                self.executes.observe(
+                    &update.tool_call_id,
                     update.fields.status,
-                    Some(acp::ToolCallStatus::Completed | acp::ToolCallStatus::Failed)
-                )
-            {
-                self.question_tools.remove(&update.tool_call_id);
+                    None,
+                    update.fields.raw_output.as_ref(),
+                    update
+                        .fields
+                        .content
+                        .as_deref()
+                        .and_then(steps::content_text),
+                    &mut events,
+                );
             }
-            return Vec::new();
+            return events;
         }
         let mut events = self.drain_pending_brain_events();
         match update {
@@ -1018,6 +1038,8 @@ impl Session {
             {
                 if let Some(prompt) = &mut self.prompt {
                     prompt.flush_thought(&mut events);
+                    self.executes
+                        .advance(Advance::Main, &prompt.tools, &mut events);
                     prompt.quota_diagnostic =
                         is_quota_diagnostic(&text.text).then(|| text.text.clone());
                     let delta = prompt.append_message(&text.text);
@@ -1035,6 +1057,8 @@ impl Session {
                 // split the visible response into a folded progress note.
                 if let Some(prompt) = &mut self.prompt {
                     prompt.add_thought(&text.text, &mut events);
+                    self.executes
+                        .advance(Advance::Main, &prompt.tools, &mut events);
                 }
             }
             acp::SessionUpdate::ToolCall(tool) => {
@@ -1083,6 +1107,18 @@ impl Session {
                             prompt.announce_acp(caller, &mut self.children, &mut events);
                         }
                         prompt.note_launch(&tool);
+                        // A new call by the same caller leaves its earlier commands behind.
+                        self.executes.advance(
+                            Advance::Call {
+                                caller: child_of(&id),
+                                call: &id,
+                            },
+                            &prompt.tools,
+                            &mut events,
+                        );
+                        let raw = (tool.kind == acp::ToolKind::Execute)
+                            .then(|| tool.raw_output.clone())
+                            .flatten();
                         prompt
                             .tools
                             .insert(id.clone(), steps::Tool::from_call(tool));
@@ -1097,6 +1133,14 @@ impl Session {
                             );
                         }
                         prompt.report_tool(&id, true, &mut self.children, &mut events);
+                        self.executes.observe(
+                            &id,
+                            None,
+                            prompt.tools.get(&id),
+                            raw.as_ref(),
+                            None,
+                            &mut events,
+                        );
                     }
                 }
             }
@@ -1163,7 +1207,25 @@ impl Session {
                         self.note_brain_child(caller);
                     }
                     if let Some(prompt) = &mut self.prompt {
+                        let raw = (self.executes.tracks(&id)
+                            || update.fields.kind == Some(acp::ToolKind::Execute)
+                            || prompt.tools.get(&id).is_some_and(steps::Tool::is_execute))
+                        .then(|| update.fields.raw_output.clone())
+                        .flatten();
+                        let content = update
+                            .fields
+                            .content
+                            .as_deref()
+                            .and_then(steps::content_text);
                         prompt.tool_update(update, &mut self.children, &mut events);
+                        self.executes.observe(
+                            &id,
+                            status,
+                            prompt.tools.get(&id),
+                            raw.as_ref(),
+                            content,
+                            &mut events,
+                        );
                         if let Some(caller) = &owner_child
                             && let Some(entry) = self.children.get_mut(caller)
                         {
@@ -1180,6 +1242,8 @@ impl Session {
             acp::SessionUpdate::Plan(plan) => {
                 if let Some(prompt) = &mut self.prompt {
                     prompt.flush_thought(&mut events);
+                    self.executes
+                        .advance(Advance::Main, &prompt.tools, &mut events);
                     events.push(EventKind::PlanUpdated {
                         turn: prompt.turn.clone(),
                         plan: Plan {
@@ -1416,7 +1480,7 @@ impl Session {
                 );
             }
         }
-        self.prompt = None;
+        let finished_prompt = self.prompt.take();
 
         // Antigravity holds the Prompt open until foreground sub-agents finish; only a
         // completed Prompt says any remaining pure-ACP / non-swarm foreground children
@@ -1446,6 +1510,14 @@ impl Session {
         if self.children.len() > MAX_SESSION_CHILDREN {
             self.children
                 .retain(|_, child| child.active_run.is_some() || child.is_swarm);
+        }
+        // A command still running when a Prompt completed was left running: a task.
+        if let Some(prompt) = finished_prompt.as_ref() {
+            self.executes.settle(
+                outcome == TurnOutcome::Completed,
+                &prompt.tools,
+                &mut events,
+            );
         }
         events.extend(self.runtime.end_turn(turn, outcome, |_| Default::default()));
         events
@@ -1962,6 +2034,7 @@ impl Peer for Session {
     fn disconnected(&mut self) {
         self.runtime.disconnected();
         self.prompt = None;
+        self.executes.clear();
         self.children.clear();
         self.pending_brain_events.clear();
         self.attachment_files.clear();

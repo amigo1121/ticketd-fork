@@ -631,6 +631,18 @@ impl AttachedHistory {
                         self.0.sub_agents.push(agent.clone());
                     }
                 }
+                ChatRecord::BackgroundTask(task) => {
+                    if let Some(old) = self
+                        .0
+                        .background_tasks
+                        .iter_mut()
+                        .find(|old| old.id == task.id)
+                    {
+                        *old = task.clone();
+                    } else {
+                        self.0.background_tasks.push(task.clone());
+                    }
+                }
             }
         }
         self.0.sequence = self.0.sequence.max(sequence);
