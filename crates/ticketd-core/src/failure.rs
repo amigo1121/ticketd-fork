@@ -111,6 +111,7 @@ impl Error {
                     FailureKind::NotFound
                 }
                 DriveErrorKind::SelectFile
+                | DriveErrorKind::KeyringUnavailable
                 | DriveErrorKind::PermissionDenied
                 | DriveErrorKind::RateLimited
                 | DriveErrorKind::Unsupported

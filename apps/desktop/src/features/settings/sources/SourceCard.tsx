@@ -85,6 +85,8 @@ type Account =
 const NO_SECRETS: readonly string[] = [];
 const SESSION_NOTICE =
   "The system keyring is unavailable. These credentials last until ticketd closes.";
+const NO_KEYRING_NOTICE =
+  "No system keyring is running. Install and start gnome-keyring (or KWallet). These credentials last until ticketd closes.";
 
 function CredentialDialog({
   entry,
@@ -786,7 +788,13 @@ export function SourceCard({
           />
           {!!saved?.session_secret_fields?.length && (
             <SettingsRow
-              description={<span role="status">{SESSION_NOTICE}</span>}
+              description={
+                <span role="status">
+                  {saved.session_secret_reason === "no_keyring"
+                    ? NO_KEYRING_NOTICE
+                    : SESSION_NOTICE}
+                </span>
+              }
             />
           )}
           {saved &&

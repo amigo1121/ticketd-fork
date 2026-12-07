@@ -1633,3 +1633,43 @@ test("an immediate sync timeout-limit failure switches Sync now to Retry before 
     ),
   );
 });
+
+test("session-only credentials name the missing system keyring", async () => {
+  const saved = savedRepositories.saved!;
+  render(
+    <SourceCard
+      entry={{
+        ...savedRepositories,
+        saved: {
+          ...saved,
+          session_secret_fields: ["api_key"],
+          session_secret_reason: "no_keyring",
+        },
+      }}
+    />,
+  );
+  expect(
+    await screen.findByText(
+      "No system keyring is running. Install and start gnome-keyring (or KWallet). These credentials last until ticketd closes.",
+    ),
+  ).toBeTruthy();
+  cleanup();
+  render(
+    <SourceCard
+      entry={{
+        ...savedRepositories,
+        saved: {
+          ...saved,
+          session_secret_fields: ["api_key"],
+          session_secret_reason: "locked",
+        },
+      }}
+    />,
+  );
+  expect(
+    screen.getByText(
+      "The system keyring is unavailable. These credentials last until ticketd closes.",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText(/No system keyring is running/)).toBeNull();
+});

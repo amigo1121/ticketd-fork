@@ -673,15 +673,25 @@ fn an_unavailable_linux_keyring_reports_session_only_and_does_not_persist_a_key(
     let stderr = String::from_utf8_lossy(&updated.stderr);
     assert!(updated.status.success(), "{stderr}");
     assert!(stderr.contains("credentials last until this invocation exits"));
+    let no_keyring = "No system keyring is running. Install and start gnome-keyring (or KWallet).";
+    assert!(stderr.contains(no_keyring), "{stderr}");
     let saved: Value = serde_json::from_slice(&updated.stdout).unwrap();
     assert_eq!(
         saved["session_secret_fields"],
         serde_json::json!(["api_key"])
     );
+    assert_eq!(saved["session_secret_reason"], "no_keyring");
     assert_eq!(saved["config"], serde_json::json!({"board": "Sign-in"}));
     assert!(!String::from_utf8_lossy(&updated.stdout).contains(secret));
     assert!(!String::from_utf8_lossy(&std::fs::read(&workspace).unwrap()).contains(secret));
     let expired = command().args(refresh).output().unwrap();
     assert!(!expired.status.success());
-    assert!(String::from_utf8_lossy(&expired.stdout).contains("unauthenticated"));
+    let expired_stdout = String::from_utf8_lossy(&expired.stdout);
+    assert!(expired_stdout.contains("unauthenticated"));
+    assert!(expired_stdout.contains(no_keyring), "{expired_stdout}");
+    assert!(
+        String::from_utf8_lossy(&expired.stderr).contains(no_keyring),
+        "{}",
+        String::from_utf8_lossy(&expired.stderr)
+    );
 }
