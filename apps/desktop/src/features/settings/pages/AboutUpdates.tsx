@@ -13,6 +13,7 @@ import { SettingsSection } from "@/features/settings/layout/SettingsSection";
 import { updateClient } from "@/features/updates/client";
 import {
   initialUpdateState,
+  manualDownloadLabel,
   useUpdates,
 } from "@/features/updates/update-state";
 import {
@@ -82,8 +83,13 @@ export function AboutUpdates() {
       break;
     case "manual_install":
       title = `ticketd ${state.update.version} is available`;
-      description = "Download the .deb to update ticketd.";
-      releaseLink = { label: "Download .deb", url: state.update.release_url };
+      description = state.package
+        ? `Download the .${state.package} to update ticketd.`
+        : "Download the update to install it.";
+      releaseLink = {
+        label: manualDownloadLabel(state),
+        url: state.update.release_url,
+      };
       break;
     case "ready":
       title = `ticketd ${state.update.version} is ready`;

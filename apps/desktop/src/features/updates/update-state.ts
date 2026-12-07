@@ -28,6 +28,13 @@ export function useUpdates() {
   return useContext(UpdatesContext);
 }
 
+/** The download a build offers when it can't install an update itself. */
+export function manualDownloadLabel(
+  update: Extract<UpdateSnapshot, { status: "manual_install" }>,
+) {
+  return update.package ? `Download .${update.package}` : "Download update";
+}
+
 export type UpdatePromptAction = {
   label: string;
   what: string;
@@ -79,9 +86,11 @@ export function useUpdateNotice(): UpdatePromptModel | undefined {
         tone: "unread",
         title: "Update available",
         reference: `v${snapshot.update.version}`,
-        description: "Download the .deb package to update ticketd.",
+        description: snapshot.package
+          ? `Download the .${snapshot.package} package to update ticketd.`
+          : "Download the update to install it.",
         primaryAction: {
-          label: "Download .deb",
+          label: manualDownloadLabel(snapshot),
           what: "open the download",
           icon: createElement(Download, { "aria-hidden": true }),
           run: () => workspaceClient.openLink(snapshot.update.release_url),

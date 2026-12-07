@@ -16,10 +16,12 @@ import {
   type StatusLineMessage,
 } from "@/components/ui/use-status-line";
 import { workspaceClient } from "@/lib/api/workspace";
-import type { UpdateInfo, UpdateSnapshot } from "./client";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { updateClient, type UpdateInfo, type UpdateSnapshot } from "./client";
 import { UpdatesContext } from "./update-state";
 import { UpdatePrompt } from "./UpdatePrompt";
 
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/lib/api/workspace", () => ({
   workspaceClient: { openLink: vi.fn() },
 }));
@@ -132,22 +134,50 @@ it("renders ready updates in FloatingPromptCard with What's new, Restart, and Di
   expect(dismiss).toHaveBeenCalledWith("0.3.0");
 });
 
-it("renders manual_install updates with Download .deb primary action", () => {
-  renderPrompt({
+it.each([
+  ["deb", "Download .deb"],
+  ["rpm", "Download .rpm"],
+  [null, "Download update"],
+] as const)(
+  "renders manual_install for package %s with %s primary action",
+  (manualPackage, label) => {
+    renderPrompt({
+      revision: 1,
+      automatic: true,
+      dismissed: false,
+      install_on_quit: false,
+      status: "manual_install",
+      update: sampleUpdate,
+      package: manualPackage,
+    });
+
+    const card = screen.getByRole("region", { name: "Update available" });
+    expect(within(card).getByText("v0.3.0")).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: label }));
+    expect(workspaceClient.openLink).toHaveBeenCalledWith(
+      sampleUpdate.release_url,
+    );
+  },
+);
+
+it("rejects a manual_install snapshot for an unknown package", async () => {
+  const manual = {
     revision: 1,
     automatic: true,
     dismissed: false,
     install_on_quit: false,
     status: "manual_install",
     update: sampleUpdate,
+  };
+  vi.mocked(tauriInvoke).mockResolvedValueOnce({ ...manual, package: "rpm" });
+  await expect(updateClient.state()).resolves.toMatchObject({
+    package: "rpm",
   });
-
-  const card = screen.getByRole("region", { name: "Update available" });
-  expect(within(card).getByText("v0.3.0")).toBeTruthy();
-  fireEvent.click(within(card).getByRole("button", { name: "Download .deb" }));
-  expect(workspaceClient.openLink).toHaveBeenCalledWith(
-    sampleUpdate.release_url,
-  );
+  vi.mocked(tauriInvoke).mockResolvedValueOnce({
+    ...manual,
+    package: "pacman",
+  });
+  await expect(updateClient.state()).rejects.toThrow();
 });
 
 it("renders download_failed updates as an attention alert with Details popover and Download action", async () => {

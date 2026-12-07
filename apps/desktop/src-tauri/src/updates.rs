@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::utils::config::BundleType;
 use tauri::{AppHandle, Emitter, Manager, State, Url};
 use tauri_plugin_updater::{Error, Update, Updater, UpdaterExt};
 
@@ -42,6 +43,8 @@ enum Phase {
     },
     ManualInstall {
         update: UpdateInfo,
+        /// The package this build was installed from, or `None` when unknown.
+        package: Option<PackageFormat>,
     },
     Ready {
         update: UpdateInfo,
@@ -71,8 +74,26 @@ impl Phase {
     fn notice(&self) -> Option<&UpdateInfo> {
         match self {
             Self::DownloadFailed { update, .. }
-            | Self::ManualInstall { update }
+            | Self::ManualInstall { update, .. }
             | Self::Ready { update } => Some(update),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PackageFormat {
+    Deb,
+    Rpm,
+}
+
+impl PackageFormat {
+    /// The bundler records the package type in the binary; a plain build has none.
+    fn of(bundle: Option<BundleType>) -> Option<Self> {
+        match bundle {
+            Some(BundleType::Deb) => Some(Self::Deb),
+            Some(BundleType::Rpm) => Some(Self::Rpm),
             _ => None,
         }
     }
@@ -377,9 +398,16 @@ async fn check(app: AppHandle, sequence: u64) {
             session.check = None;
             return;
         }
-        if !can_install() {
+        let package = PackageFormat::of(tauri::utils::platform::bundle_type());
+        if !can_install(package) {
             tracing::info!(version = %info.version, "update requires manual installation");
-            session.finish(&app, Phase::ManualInstall { update: info });
+            session.finish(
+                &app,
+                Phase::ManualInstall {
+                    update: info,
+                    package,
+                },
+            );
             return;
         }
         session.snapshot.phase.report(Phase::Downloading {
@@ -626,7 +654,9 @@ fn install_failure(error: &Error) -> (&'static str, &'static str) {
             "authentication",
             "installer authentication failed or was cancelled",
         ),
-        Error::DebInstallFailed => ("deb_install_failed", "dpkg could not install the update"),
+        Error::DebInstallFailed => ("deb_install_failed", "apt-get could not install the update"),
+        // The plugin has no rpm variant; only the rpm installer returns this one.
+        Error::PackageInstallFailed => ("rpm_install_failed", "dnf could not install the update"),
         Error::Io(_) => ("io", "the update installer encountered an I/O error"),
         Error::Minisign(_)
         | Error::Base64(_)
@@ -661,16 +691,45 @@ fn install_windows(
 
 #[cfg(target_os = "linux")]
 const PKEXEC: &str = "/usr/bin/pkexec";
-#[cfg(target_os = "linux")]
-const DPKG: &str = "/usr/bin/dpkg";
 
 #[cfg(target_os = "linux")]
-fn can_install() -> bool {
-    Path::new(PKEXEC).is_file() && Path::new(DPKG).is_file()
+impl PackageFormat {
+    /// The only tool allowed to install this format, and the file extension it
+    /// expects. A build never runs the other family's tool. These resolve new
+    /// dependencies; `dpkg -i` and `rpm -U` would leave the install broken.
+    fn tool(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Deb => ("/usr/bin/apt-get", "deb"),
+            Self::Rpm => ("/usr/bin/dnf", "rpm"),
+        }
+    }
+
+    /// Runs the tool behind the system admin prompt. Both tools treat the
+    /// argument as a local file only because it is a path.
+    fn install_command(self, package: &Path) -> std::process::Command {
+        let mut command = std::process::Command::new(PKEXEC);
+        command.args([self.tool().0, "install", "-y"]).arg(package);
+        command
+    }
+}
+
+/// The package this build can install itself: it needs the admin prompt and
+/// the tool for its own format.
+#[cfg(target_os = "linux")]
+fn installer(
+    format: Option<PackageFormat>,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<PackageFormat> {
+    format.filter(|format| is_file(Path::new(PKEXEC)) && is_file(Path::new(format.tool().0)))
+}
+
+#[cfg(target_os = "linux")]
+fn can_install(package: Option<PackageFormat>) -> bool {
+    installer(package, Path::is_file).is_some()
 }
 
 #[cfg(not(target_os = "linux"))]
-fn can_install() -> bool {
+fn can_install(_: Option<PackageFormat>) -> bool {
     true
 }
 
@@ -679,17 +738,22 @@ fn install_package(ready: &ReadyUpdate) -> tauri_plugin_updater::Result<()> {
     // The plugin's Linux installer falls back to sudo (including after an
     // admin prompt is cancelled). Only the system admin prompt is used here.
     ready.offer.verify(&ready.bytes)?;
+    let format = installer(
+        PackageFormat::of(tauri::utils::platform::bundle_type()),
+        Path::is_file,
+    )
+    .ok_or(Error::InvalidUpdaterFormat)?;
     let directory = tempfile::tempdir()?;
-    let package = directory.path().join("ticketd.deb");
+    let package = directory
+        .path()
+        .join(format!("ticketd.{}", format.tool().1));
     std::fs::write(&package, &ready.bytes)?;
-    let status = std::process::Command::new(PKEXEC)
-        .args([DPKG, "-i"])
-        .arg(&package)
-        .status()?;
-    match status.code() {
-        Some(0) => Ok(()),
-        Some(126 | 127) => Err(Error::AuthenticationFailed),
-        _ => Err(Error::DebInstallFailed),
+    let status = format.install_command(&package).status()?;
+    match (status.code(), format) {
+        (Some(0), _) => Ok(()),
+        (Some(126 | 127), _) => Err(Error::AuthenticationFailed),
+        (_, PackageFormat::Deb) => Err(Error::DebInstallFailed),
+        (_, PackageFormat::Rpm) => Err(Error::PackageInstallFailed),
     }
 }
 
@@ -765,6 +829,91 @@ mod tests {
             update: update("0.3.0"),
         });
         assert_eq!(phase.notice().unwrap().version, "0.3.0");
+    }
+
+    #[test]
+    fn only_deb_and_rpm_bundles_name_a_package() {
+        let manual = |package| {
+            serde_json::to_value(Phase::ManualInstall {
+                update: UpdateInfo {
+                    version: "0.3.0".into(),
+                    release_url: format!("{RELEASES}/tag/v0.3.0"),
+                    upgrades_workspace: false,
+                },
+                package,
+            })
+            .unwrap()["package"]
+                .clone()
+        };
+        assert_eq!(manual(PackageFormat::of(Some(BundleType::Deb))), "deb");
+        assert_eq!(manual(PackageFormat::of(Some(BundleType::Rpm))), "rpm");
+        for other in [None, Some(BundleType::AppImage), Some(BundleType::App)] {
+            assert_eq!(manual(PackageFormat::of(other)), serde_json::Value::Null);
+        }
+    }
+
+    #[test]
+    fn an_rpm_install_failure_is_named_for_rpm() {
+        assert_eq!(
+            install_failure(&Error::PackageInstallFailed).0,
+            "rpm_install_failed"
+        );
+        assert_eq!(
+            install_failure(&Error::DebInstallFailed).0,
+            "deb_install_failed"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_build_installs_only_with_the_tool_for_its_own_package() {
+        use PackageFormat::{Deb, Rpm};
+        let present = |files: &'static [&'static str]| {
+            move |path: &Path| files.iter().any(|file| path == Path::new(file))
+        };
+        let all = present(&[PKEXEC, "/usr/bin/apt-get", "/usr/bin/dnf"]);
+        let command = |format: PackageFormat| {
+            let command = format.install_command(Path::new("/tmp/x/ticketd.pkg"));
+            let mut argv = vec![command.get_program().to_owned()];
+            argv.extend(command.get_args().map(ToOwned::to_owned));
+            argv
+        };
+        assert_eq!(
+            command(Deb),
+            [
+                PKEXEC,
+                "/usr/bin/apt-get",
+                "install",
+                "-y",
+                "/tmp/x/ticketd.pkg"
+            ]
+        );
+        assert_eq!(
+            command(Rpm),
+            [
+                PKEXEC,
+                "/usr/bin/dnf",
+                "install",
+                "-y",
+                "/tmp/x/ticketd.pkg"
+            ]
+        );
+        assert_eq!((Deb.tool().1, Rpm.tool().1), ("deb", "rpm"));
+        assert_eq!(installer(Some(Deb), all), Some(Deb));
+        assert_eq!(installer(Some(Rpm), all), Some(Rpm));
+        assert_eq!(installer(None, all), None);
+        // The other family's tool never stands in for a missing one.
+        assert_eq!(
+            installer(Some(Deb), present(&[PKEXEC, "/usr/bin/dnf"])),
+            None
+        );
+        assert_eq!(
+            installer(Some(Rpm), present(&[PKEXEC, "/usr/bin/apt-get"])),
+            None
+        );
+        let no_prompt = present(&["/usr/bin/apt-get", "/usr/bin/dnf"]);
+        assert_eq!(installer(Some(Deb), no_prompt), None);
+        assert_eq!(installer(Some(Rpm), no_prompt), None);
     }
 
     #[test]

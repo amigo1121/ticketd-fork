@@ -32,7 +32,11 @@ const snapshot = lazySchema(() =>
         error: z.string(),
         verification_failed: z.boolean(),
       }),
-      z.object({ status: z.literal("manual_install"), update: updateInfo }),
+      z.object({
+        status: z.literal("manual_install"),
+        update: updateInfo,
+        package: z.enum(["deb", "rpm"]).nullable(),
+      }),
       z.object({ status: z.literal("ready"), update: updateInfo }),
     ]),
   ),
