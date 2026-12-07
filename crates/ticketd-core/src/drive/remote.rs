@@ -47,6 +47,7 @@ impl From<DriveError> for RemoteError {
             DriveErrorKind::Offline => Self::Offline,
             DriveErrorKind::RateLimited => Self::RateLimited { retry_after: None },
             DriveErrorKind::Unconfigured
+            | DriveErrorKind::KeyringUnavailable
             | DriveErrorKind::SelectFile
             | DriveErrorKind::PermissionDenied
             | DriveErrorKind::Missing

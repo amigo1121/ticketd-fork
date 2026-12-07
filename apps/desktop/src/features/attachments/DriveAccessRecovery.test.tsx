@@ -155,3 +155,20 @@ test("an older initial check cannot overwrite a successful explicit retry", asyn
   expect(screen.getByText("Current source in Google Drive")).toBeTruthy();
   expect(screen.queryByText("Old offline observation")).toBeNull();
 });
+
+test("a missing system keyring is named and offers no reconnect", async () => {
+  const message =
+    "No system keyring is running. Install and start gnome-keyring (or KWallet).";
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "drive_configuration")
+      return { configured: true, message: "Ready" };
+    if (command === "check_drive_reference")
+      return { reference, failure: { kind: "keyring_unavailable", message } };
+    throw new Error(`Unexpected command ${command}`);
+  });
+  render(<DriveAccessRecovery id="attachment" onRefresh={vi.fn()} />);
+  await screen.findByText(message);
+  expect(screen.getByText("No system keyring is running")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Authorize file" })).toBeNull();
+});

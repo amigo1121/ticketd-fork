@@ -129,6 +129,7 @@ const savedSourceSchema = lazySchema(() =>
     saved_at: z.string(),
     secret_fields: z.array(z.string()).optional(),
     session_secret_fields: z.array(z.string()).optional(),
+    session_secret_reason: z.enum(["locked", "no_keyring"]).optional(),
   }),
 );
 export type SavedSource = z.infer<typeof savedSourceSchema>;

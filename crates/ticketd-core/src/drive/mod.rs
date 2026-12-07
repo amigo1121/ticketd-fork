@@ -35,6 +35,9 @@ pub trait SyncUploadsFolder {
 pub enum DriveErrorKind {
     Unconfigured,
     Reauthorize,
+    /// No system keyring runs, so no credential can be stored or read; signing
+    /// in again cannot help.
+    KeyringUnavailable,
     SelectFile,
     PermissionDenied,
     Missing,

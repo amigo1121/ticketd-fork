@@ -1201,6 +1201,7 @@ pub(super) fn refresh_jobs(connection: &Connection) -> Result<Vec<ConfiguredSour
                 saved_at: row.get(4)?,
                 secret_fields: Vec::new(),
                 session_secret_fields: Vec::new(),
+                session_secret_reason: None,
             },
             derived: github::legacy_derived_configuration(GITHUB_INTEGRATION, host, &config)
                 .unwrap_or_default(),
@@ -1353,6 +1354,7 @@ fn workflow_source(
             saved_at: String::new(),
             secret_fields: Vec::new(),
             session_secret_fields: Vec::new(),
+            session_secret_reason: None,
         },
         revision,
         site: if host == PUBLIC_HOST {

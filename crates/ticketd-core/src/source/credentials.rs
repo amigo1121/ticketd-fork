@@ -10,12 +10,47 @@ use rusqlite::{Connection, params};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{ConfigSchema, ConfigValues, FieldIssue, FieldKind, SchemaField, SourceError};
+use super::{
+    ConfigSchema, ConfigValues, FieldIssue, FieldKind, SchemaField, SessionSecretReason,
+    SourceError,
+};
 use crate::Error;
 
 pub(super) use ticketd_source_sdk::{VALUE_LIMIT, env_part};
 const SERVICE: &str = "ticketd.source-secrets.v1";
-static SESSION: LazyLock<Mutex<HashMap<Uuid, String>>> = LazyLock::new(Mutex::default);
+static SESSION: LazyLock<Mutex<HashMap<Uuid, (String, SessionSecretReason)>>> =
+    LazyLock::new(Mutex::default);
+
+/// Shown wherever a credential cannot be kept because no Secret Service runs.
+pub const NO_KEYRING: &str =
+    "No system keyring is running. Install and start gnome-keyring (or KWallet).";
+
+/// Whether a Secret Service failure means no keyring runs on the session bus,
+/// or there is no session bus at all, rather than a locked keyring.
+#[cfg(target_os = "linux")]
+pub(crate) fn no_secret_service(error: &dbus_secret_service::Error) -> bool {
+    match error {
+        dbus_secret_service::Error::Unavailable => true,
+        dbus_secret_service::Error::Dbus(error) => no_service_name(error.name()),
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn no_service_name(name: Option<&str>) -> bool {
+    matches!(
+        name,
+        Some(
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                | "org.freedesktop.DBus.Error.Spawn.ExecFailed"
+                | "org.freedesktop.DBus.Error.Spawn.ServiceNotFound"
+                | "org.freedesktop.DBus.Error.NoServer"
+                | "org.freedesktop.DBus.Error.FileNotFound"
+                | "org.freedesktop.DBus.Error.Disconnected"
+        )
+    )
+}
 
 /// Values are immutable once staged. A successful SQLite commit switches the
 /// pointers as a group, so a failed or concurrent edit never replaces a value
@@ -69,13 +104,18 @@ pub(super) fn store_references(
     Ok(())
 }
 
-pub(super) fn session_fields(references: &References) -> Vec<String> {
+/// The fields held only for this process, and why the keyring refused them.
+/// [`SessionSecretReason::NoKeyring`] wins: it needs a different fix.
+pub(super) fn session_fields(
+    references: &References,
+) -> (Vec<String>, Option<SessionSecretReason>) {
     let values = SESSION.lock().unwrap_or_else(|error| error.into_inner());
-    references
+    let held: Vec<_> = references
         .iter()
-        .filter(|(_, reference)| values.contains_key(reference))
-        .map(|(field, _)| field.clone())
-        .collect()
+        .filter_map(|(field, reference)| Some((field.clone(), values.get(reference)?.1)))
+        .collect();
+    let reason = held.iter().map(|(_, reason)| *reason).max();
+    (held.into_iter().map(|(field, _)| field).collect(), reason)
 }
 
 /// Deletes staged credentials on rollback, or the previous credentials on
@@ -91,11 +131,15 @@ impl Staged {
         match vault::set(reference, value) {
             Ok(()) => (),
             #[cfg(target_os = "linux")]
-            Err(VaultError::Unavailable) => {
+            Err(error @ (VaultError::Unavailable | VaultError::NoKeyring)) => {
+                let reason = match error {
+                    VaultError::NoKeyring => SessionSecretReason::NoKeyring,
+                    _ => SessionSecretReason::Locked,
+                };
                 SESSION
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
-                    .insert(reference, value.to_owned());
+                    .insert(reference, (value.to_owned(), reason));
             }
             Err(error) => return Err(vault_error(error, id, field)),
         }
@@ -275,7 +319,7 @@ fn load(
         .unwrap_or_else(|error| error.into_inner())
         .get(&reference)
     {
-        return Ok(Some(value.clone()));
+        return Ok(Some(value.0.clone()));
     }
     vault::get(reference)
         .and_then(|bytes| String::from_utf8(bytes).map_err(|_| VaultError::Failed))
@@ -298,6 +342,8 @@ fn needs_sign_in(id: &str, field: &str, message: &str) -> SourceError {
 enum VaultError {
     Missing,
     Unavailable,
+    #[cfg(target_os = "linux")]
+    NoKeyring,
     Failed,
     #[cfg(target_os = "windows")]
     TooLong,
@@ -310,6 +356,13 @@ fn vault_error(error: VaultError, id: &str, field: &str) -> SourceError {
             id,
             field,
             "cannot access its entry in the operating system keychain",
+        ),
+        // needs_sign_in ends the sentence, so the message drops its own period.
+        #[cfg(target_os = "linux")]
+        VaultError::NoKeyring => needs_sign_in(
+            id,
+            field,
+            &format!("cannot be read. {}", NO_KEYRING.trim_end_matches('.')),
         ),
         VaultError::Failed => {
             SourceError::Unavailable("could not use the source credential store".into())
@@ -396,20 +449,15 @@ mod vault {
         SecretService::connect_with_max_prompt_timeout(EncryptionType::Dh, 0).map_err(map_error)
     }
 
-    fn map_error(error: Error) -> VaultError {
+    pub(super) fn map_error(error: Error) -> VaultError {
         match error {
-            Error::Locked | Error::Prompt | Error::Unavailable => VaultError::Unavailable,
+            error if no_secret_service(&error) => VaultError::NoKeyring,
+            Error::Locked | Error::Prompt => VaultError::Unavailable,
             Error::Dbus(error)
                 if matches!(
                     error.name(),
                     Some(
-                        "org.freedesktop.DBus.Error.ServiceUnknown"
-                            | "org.freedesktop.DBus.Error.NameHasNoOwner"
-                            | "org.freedesktop.DBus.Error.NoServer"
-                            | "org.freedesktop.DBus.Error.AccessDenied"
-                            | "org.freedesktop.DBus.Error.Disconnected"
-                            | "org.freedesktop.DBus.Error.Spawn.ExecFailed"
-                            | "org.freedesktop.DBus.Error.FileNotFound"
+                        "org.freedesktop.DBus.Error.AccessDenied"
                             | "org.freedesktop.DBus.Error.NotSupported"
                             | "org.freedesktop.Secret.Error.IsLocked"
                     )
@@ -472,5 +520,88 @@ mod vault {
             Err(VaultError::Missing) => Ok(()),
             Err(error) => Err(error),
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use dbus_secret_service::Error;
+
+    use super::*;
+
+    fn sign_in_message(error: VaultError) -> String {
+        let error = vault_error(error, "tracker", "api_key");
+        assert!(
+            matches!(error, SourceError::Unauthenticated(_)),
+            "{error:?}"
+        );
+        error.to_string()
+    }
+
+    #[test]
+    fn no_service_errors_name_the_missing_keyring() {
+        for name in [
+            "ServiceUnknown",
+            "NameHasNoOwner",
+            "Spawn.ExecFailed",
+            "Spawn.ServiceNotFound",
+            "NoServer",
+            "FileNotFound",
+            "Disconnected",
+        ] {
+            let name = format!("org.freedesktop.DBus.Error.{name}");
+            assert!(no_service_name(Some(&name)), "{name}");
+        }
+        assert!(matches!(
+            vault::map_error(Error::Unavailable),
+            VaultError::NoKeyring
+        ));
+        let message = sign_in_message(VaultError::NoKeyring);
+        assert!(message.contains(NO_KEYRING), "{message}");
+    }
+
+    #[test]
+    fn locked_keyring_keeps_the_unlock_message() {
+        for name in [
+            "org.freedesktop.DBus.Error.AccessDenied",
+            "org.freedesktop.DBus.Error.NotSupported",
+            "org.freedesktop.Secret.Error.IsLocked",
+        ] {
+            assert!(!no_service_name(Some(name)), "{name}");
+        }
+        assert!(!no_service_name(None));
+        for error in [Error::Locked, Error::Prompt] {
+            assert!(matches!(vault::map_error(error), VaultError::Unavailable));
+        }
+        let message = sign_in_message(VaultError::Unavailable);
+        assert!(message.contains("operating system keychain"), "{message}");
+        assert!(!message.contains(NO_KEYRING), "{message}");
+    }
+
+    #[test]
+    fn a_missing_keyring_outranks_a_locked_one_in_the_session_reason() {
+        let locked = Uuid::new_v4();
+        let missing = Uuid::new_v4();
+        {
+            let mut session = SESSION.lock().unwrap();
+            session.insert(locked, ("a".into(), SessionSecretReason::Locked));
+            session.insert(missing, ("b".into(), SessionSecretReason::NoKeyring));
+        }
+        let fields = session_fields(&References::from([("a".into(), locked)]));
+        assert_eq!(
+            fields,
+            (vec!["a".into()], Some(SessionSecretReason::Locked))
+        );
+        let both = References::from([("a".into(), locked), ("b".into(), missing)]);
+        assert_eq!(
+            session_fields(&both),
+            (
+                vec!["a".into(), "b".into()],
+                Some(SessionSecretReason::NoKeyring)
+            )
+        );
+        discard(locked);
+        discard(missing);
+        assert_eq!(session_fields(&both), (Vec::new(), None));
     }
 }

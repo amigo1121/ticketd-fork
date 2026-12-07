@@ -18,6 +18,7 @@ import type { FileFamily } from "./file-words";
 const headings = {
   unconfigured: "Google Drive setup is required",
   reauthorize: "Reconnect to Google Drive",
+  keyring_unavailable: "No system keyring is running",
   select_file: "Allow ticketd to access this file",
   permission_denied: "Drive permission denied",
   missing: "This file is in Drive trash",

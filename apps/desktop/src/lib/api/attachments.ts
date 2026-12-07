@@ -360,6 +360,7 @@ const driveAccessSchema = lazySchema(() =>
         kind: z.enum([
           "unconfigured",
           "reauthorize",
+          "keyring_unavailable",
           "select_file",
           "permission_denied",
           "missing",

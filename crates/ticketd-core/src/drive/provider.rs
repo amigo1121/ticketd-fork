@@ -29,7 +29,7 @@ fn vault_entry(id: &str) -> Result<keyring::Entry, DriveError> {
     if uuid::Uuid::parse_str(id).is_err() {
         return Err(vault_error());
     }
-    keyring::Entry::new("ticketd.google-drive.v1", id).map_err(|_| vault_error())
+    keyring::Entry::new("ticketd.google-drive.v1", id).map_err(keyring_error)
 }
 fn vault_error() -> DriveError {
     DriveError::new(
@@ -37,16 +37,32 @@ fn vault_error() -> DriveError {
         "Drive credentials are unavailable in this OS user's secure store; unlock the store or select the file in ticketd's Google Drive tab",
     )
 }
+/// keyring reports a missing Secret Service as a platform failure that wraps
+/// the driver's error, and a locked one as `NoStorageAccess`.
+fn keyring_error(error: keyring::Error) -> DriveError {
+    #[cfg(target_os = "linux")]
+    if let keyring::Error::PlatformFailure(cause) = &error
+        && cause
+            .downcast_ref()
+            .is_some_and(crate::source::no_secret_service)
+    {
+        return DriveError::new(
+            DriveErrorKind::KeyringUnavailable,
+            crate::source::NO_KEYRING,
+        );
+    }
+    // Only Linux inspects the cause.
+    let _ = error;
+    vault_error()
+}
 impl CredentialStore for PlatformCredentialStore {
     fn load(&self, id: &str) -> Result<DriveCredential, DriveError> {
-        let value = vault_entry(id)?.get_password().map_err(|_| vault_error())?;
+        let value = vault_entry(id)?.get_password().map_err(keyring_error)?;
         serde_json::from_str(&value).map_err(|_| vault_error())
     }
     fn save(&self, id: &str, credential: &DriveCredential) -> Result<(), DriveError> {
         let value = serde_json::to_string(credential).map_err(|_| vault_error())?;
-        vault_entry(id)?
-            .set_password(&value)
-            .map_err(|_| vault_error())
+        vault_entry(id)?.set_password(&value).map_err(keyring_error)
     }
 }
 

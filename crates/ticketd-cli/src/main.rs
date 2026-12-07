@@ -3485,8 +3485,17 @@ fn run_source_connection(
 }
 
 fn source_credential_notice(source: &ticketd_core::source::SavedSource) {
-    if !source.session_secret_fields.is_empty() {
-        tracing::warn!("system keyring unavailable; credentials last until this invocation exits");
+    use ticketd_core::source::{NO_KEYRING, SessionSecretReason};
+    if source.session_secret_fields.is_empty() {
+        return;
+    }
+    match source.session_secret_reason {
+        Some(SessionSecretReason::NoKeyring) => {
+            tracing::warn!("{NO_KEYRING} These credentials last until this invocation exits")
+        }
+        Some(SessionSecretReason::Locked) | None => tracing::warn!(
+            "system keyring unavailable; credentials last until this invocation exits"
+        ),
     }
 }
 

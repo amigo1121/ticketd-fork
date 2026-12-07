@@ -53,7 +53,10 @@ pub use contract::{
     StateCategory, Surface,
 };
 pub use conversation::ConversationEntry;
+pub use credentials::NO_KEYRING;
 pub(crate) use credentials::migrate as migrate_source_secret_references;
+#[cfg(target_os = "linux")]
+pub(crate) use credentials::no_secret_service;
 pub use engine::{DiscoveryPreview, DiscoverySummary, Engine, PreviewIssue};
 pub use extension::{
     AddError, ExtensionConsent, ExtensionRegistry, ExtensionState, FolderRefusal, PendingConsent,
@@ -116,6 +119,20 @@ pub struct SavedSource {
     pub secret_fields: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_secret_fields: Vec<String>,
+    /// Why `session_secret_fields` are held only for this process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_secret_reason: Option<SessionSecretReason>,
+}
+
+/// Why the system keyring refused a credential. Ordered so the reason that
+/// needs the person to install something wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionSecretReason {
+    /// The keyring is locked or refused without prompting.
+    Locked,
+    /// No keyring runs; see [`NO_KEYRING`].
+    NoKeyring,
 }
 
 /// Display data from the last verified connection configuration.
@@ -1579,6 +1596,7 @@ fn configured_row(
     let permitted_env = names
         .query_map([&id], |row| row.get::<_, String>(0))?
         .collect::<Result<_, _>>()?;
+    let (session_secret_fields, session_secret_reason) = credentials::session_fields(&credentials);
     let saved = SavedSource {
         id,
         name: row.get(1)?,
@@ -1587,7 +1605,8 @@ fn configured_row(
         account: row.get(4)?,
         saved_at: row.get(5)?,
         secret_fields: credentials.keys().cloned().collect(),
-        session_secret_fields: credentials::session_fields(&credentials),
+        session_secret_fields,
+        session_secret_reason,
     };
     let raw: Option<String> = row.get(6)?;
     let site: String = row.get(8)?;
