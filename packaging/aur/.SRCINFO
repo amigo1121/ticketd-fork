@@ -1,0 +1,23 @@
+pkgbase = ticketd-bin
+	pkgdesc = Local ticket workspace for people and their coding agents
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://ticketd.dev
+	arch = x86_64
+	license = MIT
+	depends = webkit2gtk-4.1
+	depends = gtk3
+	depends = libayatana-appindicator
+	depends = org.freedesktop.secrets
+	provides = ticketd
+	conflicts = ticketd
+	options = !strip
+	options = !debug
+	source = https://github.com/vantoan19/ticketd/releases/download/v0.1.0/ticketd_0.1.0_amd64.deb
+	source = LICENSE-0.1.0::https://github.com/vantoan19/ticketd/releases/download/v0.1.0/LICENSE
+	source = SHA256SUMS-0.1.0::https://github.com/vantoan19/ticketd/releases/download/v0.1.0/SHA256SUMS
+	sha256sums = 9baed38ad93f374c9ddc6e989cbdff723186d012c40a044c9a795ea7bdc06cbb
+	sha256sums = ad9384892705abc97d9f932cd017028147b3efb08bd82e1a0f7126f206f0a149
+	sha256sums = 230284a867c77f7971325745b78f0921454e9b804c1fedf7c4eabd351f5aafd1
+
+pkgname = ticketd-bin

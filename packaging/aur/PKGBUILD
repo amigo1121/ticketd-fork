@@ -1,0 +1,34 @@
+pkgname=ticketd-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Local ticket workspace for people and their coding agents'
+arch=(x86_64)
+url='https://ticketd.dev'
+license=(MIT)
+depends=(webkit2gtk-4.1 gtk3 libayatana-appindicator org.freedesktop.secrets)
+provides=(ticketd)
+conflicts=(ticketd)
+# The release binaries ship as built; stripping would also break the compiled Claude bridge.
+options=(!strip !debug)
+_release="https://github.com/vantoan19/ticketd/releases/download/v$pkgver"
+source=("$_release/ticketd_${pkgver}_amd64.deb"
+        "LICENSE-$pkgver::$_release/LICENSE"
+        "SHA256SUMS-$pkgver::$_release/SHA256SUMS")
+sha256sums=('9baed38ad93f374c9ddc6e989cbdff723186d012c40a044c9a795ea7bdc06cbb'
+            'ad9384892705abc97d9f932cd017028147b3efb08bd82e1a0f7126f206f0a149'
+            '230284a867c77f7971325745b78f0921454e9b804c1fedf7c4eabd351f5aafd1')
+
+prepare() {
+  # The downloads must match the checksums the release published, not only the ones pinned above.
+  local deb_sum license_sum
+  deb_sum=$(awk -v f="ticketd_${pkgver}_amd64.deb" '$2 == f { print $1 }' "SHA256SUMS-$pkgver")
+  license_sum=$(awk '$2 == "LICENSE" { print $1 }' "SHA256SUMS-$pkgver")
+  printf '%s  %s\n' "$deb_sum" "ticketd_${pkgver}_amd64.deb" "$license_sum" "LICENSE-$pkgver" | sha256sum --strict -c -
+}
+
+package() {
+  bsdtar -xf data.tar.* -C "$pkgdir"
+  install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  # Tells the desktop app that pacman, not its in-app updater, installs updates.
+  install -Dm644 /dev/null "$pkgdir/usr/lib/ticketd/updates-managed-externally"
+}
